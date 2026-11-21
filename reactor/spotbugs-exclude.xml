@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 3eAI Labs Ltd -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- The compiled code's findings that are stated, not fixed: each Match is preceded by why it does not
+     reach the product. Every other finding fails the build. -->
+<FindBugsFilter>
+
+    <!-- Not a denial of service: in each of these expressions the characters of a segment exclude the dot that joins
+         two segments, and every other repeat is followed by a letter it does not take, so each character has one way
+         to match and a match takes time linear in its input. Measured on 6 Nov 2026 with Java 21: each fails a
+         near-match of 262,144 characters, the command limit's default, within 21 ms. -->
+    <Match>
+        <Bug pattern="REDOS"/>
+        <Or>
+            <Class name="com.threeai.zoumadi.client.StartCommand"/>
+            <Class name="com.threeai.zoumadi.engine.part.Forms"/>
+            <Class name="com.threeai.zoumadi.engine.start.Release"/>
+            <Class name="com.threeai.zoumadi.engine.start.Settings"/>
+            <Class name="com.threeai.zoumadi.engine.workflow.WorkflowReader"/>
+        </Or>
+    </Match>
+
+    <!-- The libraries' API (and worker-library.signature, ApiSignatureTest):
+         a call that connects or waits ends with the broker client's own checked exceptions as well as the library's,
+         and a job handler may end with any exception, which the worker reports as the job's failure
+. No behaviour follows from the clause. -->
+    <Match>
+        <Bug pattern="THROWS_METHOD_THROWS_CLAUSE_BASIC_EXCEPTION"/>
+        <Or>
+            <Class name="com.threeai.zoumadi.client.ZoumadiClient"/>
+            <Class name="com.threeai.zoumadi.worker.ZoumadiWorker"/>
+            <Class name="com.threeai.zoumadi.worker.JobHandler"/>
+        </Or>
+    </Match>
+
+    <!-- The engine program's own: main ends the program with whatever stops it, and the part processor's private steps
+         end in its run(), which gives the part up on an exception it did not foresee, logged `Part given up` with
+         SYS_INTERNAL_ERROR. -->
+    <Match>
+        <Bug pattern="THROWS_METHOD_THROWS_CLAUSE_BASIC_EXCEPTION"/>
+        <Or>
+            <Class name="com.threeai.zoumadi.engine.Main"/>
+            <Class name="com.threeai.zoumadi.engine.part.PartProcessor"/>
+        </Or>
+    </Match>
+
+    <!-- Shared on purpose inside one program: the engine is a program, not a library, so no code outside it holds these.
+         A decision's records, messages and jobs are made by Decide and written by the part processor; a record's and a
+         job message's bytes go to the broker as they are, copied by no one, at no cost per command; the settings, the
+         log's stream and the one connection are the program's, given to the parts that use them. -->
+    <Match>
+        <Bug pattern="EI_EXPOSE_REP,EI_EXPOSE_REP2"/>
+        <Or>
+            <Class name="com.threeai.zoumadi.engine.part.Decision"/>
+            <Class name="com.threeai.zoumadi.engine.part.JobMessage"/>
+            <Class name="com.threeai.zoumadi.engine.part.Record"/>
+            <Class name="com.threeai.zoumadi.engine.start.Settings"/>
+            <Class name="com.threeai.zoumadi.engine.signals.Signals"/>
+            <Class name="com.threeai.zoumadi.engine.signals.Signals$Decided"/>
+            <Class name="com.threeai.zoumadi.engine.leadership.Leadership"/>
+            <Class name="com.threeai.zoumadi.engine.part.PartProcessor"/>
+        </Or>
+    </Match>
+
+    <!-- One thread: the part processor's position is written and read by its own thread alone, part-<n>
+         (PartProcessor.run; its takeover, decisions and rewriting of Waiting jobs). -->
+    <Match>
+        <Bug pattern="AT_NONATOMIC_64BIT_PRIMITIVE"/>
+        <Class name="com.threeai.zoumadi.engine.part.PartProcessor"/>
+        <Field name="currentPosition"/>
+    </Match>
+
+    <!-- A name, not a behaviour: the part's records are named as the broker's records are, and no code of the package names
+         java.lang.Record. -->
+    <Match>
+        <Bug pattern="NM_SAME_SIMPLE_NAME_AS_SUPERCLASS"/>
+        <Class name="com.threeai.zoumadi.engine.part.Record"/>
+    </Match>
+
+    <!-- A version holds the fields of its record (Version): the workflow it is
+         of and the load that made it, which no decision reads; nothing follows from them. -->
+    <Match>
+        <Bug pattern="URF_UNREAD_FIELD"/>
+        <Class name="com.threeai.zoumadi.engine.part.Version"/>
+        <Or>
+            <Field name="workflow"/>
+            <Field name="load"/>
+        </Or>
+    </Match>
+
+    <!-- The path is ZOUMADI_TLS_CA, the deployment's own setting of which authorities its engine trusts
+; no sender, worker or workflow file names a path. -->
+    <Match>
+        <Bug pattern="PATH_TRAVERSAL_IN"/>
+        <Class name="com.threeai.zoumadi.engine.start.Start"/>
+        <Method name="trusting"/>
+    </Match>
+
+    <!-- Any failure on purpose: any failure reading the authorities refuses the start, naming the setting
+, and any failure parsing a workflow file refuses the file rather than end the
+         decision. -->
+    <Match>
+        <Bug pattern="REC_CATCH_EXCEPTION"/>
+        <Or>
+            <And>
+                <Class name="com.threeai.zoumadi.engine.start.Start"/>
+                <Method name="trusting"/>
+            </And>
+            <And>
+                <Class name="com.threeai.zoumadi.engine.workflow.WorkflowReader"/>
+                <Method name="plain"/>
+            </And>
+        </Or>
+    </Match>
+</FindBugsFilter>

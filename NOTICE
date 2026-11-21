@@ -1,0 +1,24 @@
+Zoumadi Engine
+Copyright 2026 3eAI Labs Ltd
+
+This product includes software developed at 3eAI Labs Ltd (https://3eai-labs.com/).
+
+The engine program, every file of this repository outside the directories listed below
+except LICENSE, LICENSE-AGPL-3.0, CODE_OF_CONDUCT.md and the texts of third parties, is
+licensed under the Business Source License 1.1 — see the LICENSE file. Anyone may run it in
+production for their own use; offering it to third parties as a hosted or managed workflow
+service needs a commercial licence from 3eAI Labs Ltd. Four years after each version is
+published, that version is licensed under the GNU Affero General Public License v3.0 only,
+whose text is in LICENSE-AGPL-3.0.
+
+The following are licensed under the Apache License 2.0, each with its own LICENSE file:
+  client/                     the Zoumadi client library (com.3eai:zoumadi-client)
+  worker/                     the Zoumadi worker library (com.3eai:zoumadi-worker)
+  reactor/                    the build that the engine and the libraries share
+  docs/03_architecture/api/   the wire contract (asyncapi.yaml)
+  docs/04_design/api/         the libraries' API signatures
+The text of the Apache License 2.0 is also kept in licenses/Apache-2.0.txt.
+
+Third-party components keep their own licences, notices and attribution. The image carries the
+licence and notice files of every third-party program and library it ships. Git authorship
+alone does not establish third-party copyright ownership or assignment.

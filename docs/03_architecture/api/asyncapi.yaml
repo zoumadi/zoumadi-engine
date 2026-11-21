@@ -1,0 +1,1420 @@
+# Copyright 2026 3eAI Labs Ltd
+# SPDX-License-Identifier: Apache-2.0
+asyncapi: 3.0.0
+info:
+  title: Zoumadi wire contract
+  version: 0.1.0
+  description: |
+    Every command and entity on the broker, the channel it is on and its fields. The operations are the engine's:
+    what it receives and what it sends.
+    The client and worker libraries send and read the other way.
+
+    **Form.** Records are JSON in UTF-8. There is one form of every record and no reader for an earlier one; from
+    1.0.0, records change between minor releases only by addition, and a reader ignores a field it does not know.
+    Before 1.0.0 a release may change a record's form. A field this contract marks optional is left out when it holds
+    nothing.
+
+    **What the channel carries.** A command's channel names its part, its kind and its sender; a worker command's
+    channel also names the job type, a start's the workflow. The engine reads these from the channel the broker
+    accepted the command on, never from the body, so no command body carries them. A name
+    that may hold dots, a workflow or a job type, stands in the middle of a subject; a single token stands last.
+
+    **Identities.** A decision is named by the position the broker gave the command it decided in its part's
+    commands, `COMMANDS_<p>`; positions rise in the order the part decides them. An instance is
+    `<part>-<position>-<k>`, a job `<instance>-<position>`, and the load that created a workflow version is the
+    load's position. An instance's and a job's revision is the position of the last decision that changed it. No
+    counter is kept for any of them.
+
+    **Message identities and headers.** A start carries the message identity `<sender>:<requestId>:<digest>`, by
+    which the commands' duplicate window answers a start sent again within the repeat window with the first one's
+    position. A job written to the channel of its type carries `<job>:<revision>`, the job and the
+    decision that made it Waiting. A command may carry a W3C `traceparent` and `tracestate`, which the
+    engine continues; a job on its channel carries the trace of the decision that made it Waiting when that
+    decision's command carried one. These are the only headers of this contract.
+
+    **Limits.** The deployment sets them, each with the product's default. The command limit is measured
+    on the command's body as the broker stored it; the instance limit on the instance's `data` as the engine writes
+    it; the failure text limit in UTF-8 bytes; the correlation key limit in Unicode code points.
+
+    **Elements.** `x-data-contract` names the element of the maintainers' data contract a field or a channel
+    parameter carries.
+    A field that names none is one the engine adds for its own work. `x-form` gives a
+    channel parameter's form.
+
+defaultContentType: application/json
+
+channels:
+  start:
+    address: 'cmd.{part}.start.{sender}.{workflow}'
+    title: Start
+    description: A caller's start, on the part the client library derives from the sender, the request identity and the number of parts.
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      sender: {$ref: '#/components/parameters/sender'}
+      workflow: {$ref: '#/components/parameters/workflow'}
+    messages:
+      start: {$ref: '#/components/messages/Start'}
+  take:
+    address: 'cmd.{part}.take.{sender}.{type}'
+    title: Take
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      sender: {$ref: '#/components/parameters/sender'}
+      type: {$ref: '#/components/parameters/type'}
+    messages:
+      take: {$ref: '#/components/messages/Take'}
+  working:
+    address: 'cmd.{part}.working.{sender}.{type}'
+    title: Still working
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      sender: {$ref: '#/components/parameters/sender'}
+      type: {$ref: '#/components/parameters/type'}
+    messages:
+      stillWorking: {$ref: '#/components/messages/StillWorking'}
+  done:
+    address: 'cmd.{part}.done.{sender}.{type}'
+    title: Done
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      sender: {$ref: '#/components/parameters/sender'}
+      type: {$ref: '#/components/parameters/type'}
+    messages:
+      done: {$ref: '#/components/messages/Done'}
+  failure:
+    address: 'cmd.{part}.failure.{sender}.{type}'
+    title: Failure
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      sender: {$ref: '#/components/parameters/sender'}
+      type: {$ref: '#/components/parameters/type'}
+    messages:
+      failure: {$ref: '#/components/messages/Failure'}
+  error:
+    address: 'cmd.{part}.error.{sender}.{type}'
+    title: Business error
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      sender: {$ref: '#/components/parameters/sender'}
+      type: {$ref: '#/components/parameters/type'}
+    messages:
+      businessError: {$ref: '#/components/messages/BusinessError'}
+  load:
+    address: 'cmd.1.load.{sender}'
+    title: Load
+    description: Part one decides every load.
+    parameters:
+      sender: {$ref: '#/components/parameters/sender'}
+    messages:
+      load: {$ref: '#/components/messages/Load'}
+  retry:
+    address: 'cmd.{part}.retry.{sender}'
+    title: Retry
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      sender: {$ref: '#/components/parameters/sender'}
+    messages:
+      retry: {$ref: '#/components/messages/Retry'}
+  restrict:
+    address: 'cmd.{part}.restrict.{sender}'
+    title: Restrict
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      sender: {$ref: '#/components/parameters/sender'}
+    messages:
+      restrict: {$ref: '#/components/messages/Restrict'}
+  lift:
+    address: 'cmd.{part}.lift.{sender}'
+    title: Lift
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      sender: {$ref: '#/components/parameters/sender'}
+    messages:
+      lift: {$ref: '#/components/messages/Lift'}
+  cancel:
+    address: 'cmd.{part}.cancel.{sender}'
+    title: Cancel
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      sender: {$ref: '#/components/parameters/sender'}
+    messages:
+      cancel: {$ref: '#/components/messages/Cancel'}
+  waitPassed:
+    address: 'cmd.{part}.wait-passed.{engine}'
+    title: Wait time passed
+    description: Written by the time keeper of an engine that claims the part.
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      engine: {$ref: '#/components/parameters/engine'}
+    messages:
+      waitPassed: {$ref: '#/components/messages/WaitPassed'}
+  boundPassed:
+    address: 'cmd.{part}.bound-passed.{engine}'
+    title: Work bound passed
+    description: Written by the time keeper of an engine that claims the part.
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      engine: {$ref: '#/components/parameters/engine'}
+    messages:
+      boundPassed: {$ref: '#/components/messages/BoundPassed'}
+  goOn:
+    address: 'cmd.{part}.go-on.{engine}'
+    title: Go on
+    description: >-
+      Written by the part processor of the engine that holds the part, to its own part, for what one decision does not
+      do.
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      engine: {$ref: '#/components/parameters/engine'}
+    messages:
+      goOn: {$ref: '#/components/messages/GoOn'}
+  head:
+    address: 'rec.{part}.head'
+    title: Part head
+    description: Written by every takeover, and with every decision, last in its batch; each write is conditional on the head the writer last read or wrote.
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+    messages:
+      head: {$ref: '#/components/messages/Head'}
+  instance:
+    address: 'rec.{part}.inst.{instance}.{workflow}'
+    title: Instance
+    description: The identity stands before the workflow's name, which may hold dots, so that the instance is read by its identity alone.
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      instance: {$ref: '#/components/parameters/instance'}
+      workflow: {$ref: '#/components/parameters/workflow'}
+    messages:
+      instance: {$ref: '#/components/messages/Instance'}
+  job:
+    address: 'rec.{part}.job.{instance}.{job}.{type}'
+    title: Job
+    description: The instance and the job stand before the type, which may hold dots, so that a job is read by its identity alone and an instance's latest job by the instance's.
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      instance: {$ref: '#/components/parameters/instance'}
+      job: {$ref: '#/components/parameters/job'}
+      type: {$ref: '#/components/parameters/type'}
+    messages:
+      job: {$ref: '#/components/messages/Job'}
+  outcome:
+    address: 'rec.{part}.out.{sender}.{position}'
+    title: Command outcome
+    description: Kept under the command's sender and position; only its sender reads it.
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      sender: {$ref: '#/components/parameters/sender'}
+      position: {$ref: '#/components/parameters/position'}
+    messages:
+      outcome: {$ref: '#/components/messages/Outcome'}
+  version:
+    address: 'rec.1.ver.{workflow}.{version}'
+    title: Workflow version
+    description: >-
+      Written by part one, never changed once written. The latest version of a workflow is the last record under
+      `rec.1.ver.<workflow>.*`.
+    parameters:
+      workflow: {$ref: '#/components/parameters/workflow'}
+      version: {$ref: '#/components/parameters/version'}
+    messages:
+      version: {$ref: '#/components/messages/Version'}
+  jobChannel:
+    address: 'job.{part}.{type}.{job}'
+    title: Job channel
+    description: >-
+      A Waiting job, written after its decision is stored. The workers of a type read `job.*.<type>.*` through one
+      shared durable consumer.
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      type: {$ref: '#/components/parameters/type'}
+      job: {$ref: '#/components/parameters/job'}
+    messages:
+      job: {$ref: '#/components/messages/JobOnChannel'}
+  release:
+    address: eng.release
+    title: Release record
+    messages:
+      release: {$ref: '#/components/messages/Release'}
+
+operations:
+  receiveStart:
+    action: receive
+    channel: {$ref: '#/channels/start'}
+    messages: [{$ref: '#/channels/start/messages/start'}]
+  receiveTake:
+    action: receive
+    channel: {$ref: '#/channels/take'}
+    messages: [{$ref: '#/channels/take/messages/take'}]
+  receiveStillWorking:
+    action: receive
+    channel: {$ref: '#/channels/working'}
+    messages: [{$ref: '#/channels/working/messages/stillWorking'}]
+  receiveDone:
+    action: receive
+    channel: {$ref: '#/channels/done'}
+    messages: [{$ref: '#/channels/done/messages/done'}]
+  receiveFailure:
+    action: receive
+    channel: {$ref: '#/channels/failure'}
+    messages: [{$ref: '#/channels/failure/messages/failure'}]
+  receiveBusinessError:
+    action: receive
+    channel: {$ref: '#/channels/error'}
+    messages: [{$ref: '#/channels/error/messages/businessError'}]
+  receiveLoad:
+    action: receive
+    channel: {$ref: '#/channels/load'}
+    messages: [{$ref: '#/channels/load/messages/load'}]
+  receiveRetry:
+    action: receive
+    channel: {$ref: '#/channels/retry'}
+    messages: [{$ref: '#/channels/retry/messages/retry'}]
+  receiveRestrict:
+    action: receive
+    channel: {$ref: '#/channels/restrict'}
+    messages: [{$ref: '#/channels/restrict/messages/restrict'}]
+  receiveLift:
+    action: receive
+    channel: {$ref: '#/channels/lift'}
+    messages: [{$ref: '#/channels/lift/messages/lift'}]
+  receiveCancel:
+    action: receive
+    channel: {$ref: '#/channels/cancel'}
+    messages: [{$ref: '#/channels/cancel/messages/cancel'}]
+  sendWaitPassed:
+    action: send
+    channel: {$ref: '#/channels/waitPassed'}
+    summary: The time keeper writes it.
+    messages: [{$ref: '#/channels/waitPassed/messages/waitPassed'}]
+  receiveWaitPassed:
+    action: receive
+    channel: {$ref: '#/channels/waitPassed'}
+    summary: The part processor decides it.
+    messages: [{$ref: '#/channels/waitPassed/messages/waitPassed'}]
+  sendBoundPassed:
+    action: send
+    channel: {$ref: '#/channels/boundPassed'}
+    summary: The time keeper writes it.
+    messages: [{$ref: '#/channels/boundPassed/messages/boundPassed'}]
+  receiveBoundPassed:
+    action: receive
+    channel: {$ref: '#/channels/boundPassed'}
+    summary: The part processor decides it.
+    messages: [{$ref: '#/channels/boundPassed/messages/boundPassed'}]
+  sendGoOn:
+    action: send
+    channel: {$ref: '#/channels/goOn'}
+    summary: The part processor writes it, before the records of the decision that gives it.
+    messages: [{$ref: '#/channels/goOn/messages/goOn'}]
+  receiveGoOn:
+    action: receive
+    channel: {$ref: '#/channels/goOn'}
+    summary: The part processor decides it.
+    messages: [{$ref: '#/channels/goOn/messages/goOn'}]
+  sendHead:
+    action: send
+    channel: {$ref: '#/channels/head'}
+    messages: [{$ref: '#/channels/head/messages/head'}]
+  sendInstance:
+    action: send
+    channel: {$ref: '#/channels/instance'}
+    messages: [{$ref: '#/channels/instance/messages/instance'}]
+  sendJob:
+    action: send
+    channel: {$ref: '#/channels/job'}
+    messages: [{$ref: '#/channels/job/messages/job'}]
+  sendOutcome:
+    action: send
+    channel: {$ref: '#/channels/outcome'}
+    messages: [{$ref: '#/channels/outcome/messages/outcome'}]
+  sendVersion:
+    action: send
+    channel: {$ref: '#/channels/version'}
+    messages: [{$ref: '#/channels/version/messages/version'}]
+  sendJobToChannel:
+    action: send
+    channel: {$ref: '#/channels/jobChannel'}
+    messages: [{$ref: '#/channels/jobChannel/messages/job'}]
+  sendRelease:
+    action: send
+    channel: {$ref: '#/channels/release'}
+    summary: The start and settings module of an engine of a newer release writes it.
+    messages: [{$ref: '#/channels/release/messages/release'}]
+
+components:
+  parameters:
+    part:
+      description: The part, from 1 to the number of parts the deployment set.
+      examples: ['1', '3']
+      x-form: {$ref: '#/components/schemas/Ordinal'}
+    sender:
+      description: The identity the broker accepted the command under, as the identity service gives it.
+      examples: ['caller-1']
+      x-data-contract: DC-017
+      x-form: {$ref: '#/components/schemas/Sender'}
+    workflow:
+      description: The workflow's name, which may hold dots.
+      examples: ['orders.approval']
+      x-data-contract: DC-001
+      x-form: {$ref: '#/components/schemas/WorkflowName'}
+    type:
+      description: The job type, which may hold dots.
+      examples: ['check.credit']
+      x-data-contract: DC-028
+      x-form: {$ref: '#/components/schemas/JobType'}
+    engine:
+      description: The engine whose time keeper wrote the command.
+      examples: ['n1']
+      x-form: {$ref: '#/components/schemas/EngineName'}
+    instance:
+      examples: ['3-17-1']
+      x-data-contract: DC-020
+      x-form: {$ref: '#/components/schemas/InstanceId'}
+    job:
+      examples: ['3-17-1-17']
+      x-data-contract: DC-021
+      x-form: {$ref: '#/components/schemas/JobId'}
+    position:
+      description: The command's position in its part's commands.
+      examples: ['41']
+      x-form: {$ref: '#/components/schemas/Ordinal'}
+    version:
+      examples: ['2']
+      x-data-contract: DC-018
+      x-form: {$ref: '#/components/schemas/Ordinal'}
+
+  messages:
+    Start:
+      name: start
+      title: Start
+      summary: Asks for a new instance of the workflow's latest version, with its starting data.
+      headers: {$ref: '#/components/schemas/StartHeaders'}
+      payload: {$ref: '#/components/schemas/Start'}
+      x-message-identity:
+        form: '<sender>:<requestId>:<digest>'
+        digest: >-
+          SHA-256 of the canonical form of an object with the members `workflow`, the start's workflow as its channel
+          names it; `data`, the start's data, `{}` when it carries none; and `correlationKey`, only when the start
+          carries one. Written as 64 lowercase hexadecimal digits. The same content gives the same digest whatever
+          library release wrote it.
+        canonical: >-
+          The JSON text, in UTF-8, with no whitespace between tokens. An object's members are sorted by their names,
+          compared as sequences of UTF-16 code units; an array keeps its order. A string escapes `"` as `\"`, `\` as
+          `\\`, U+0008, U+0009, U+000A, U+000C and U+000D as `\b`, `\t`, `\n`, `\f` and `\r`, and every other
+          character below U+0020 as `\u00` and two lowercase hexadecimal digits; every other character is written as
+          itself (RFC 8785, section 3.2.2.2). A number is written by its exact decimal value: zero as `0`; any other
+          as an optional `-`, its significant digits with no leading or trailing zero, and, when the value is not
+          those digits, `e` and the power of ten that makes it so, so that `120` is `12e1`, `-1.50` is `-15e-1` and
+          `0.001` is `1e-3`. `true`, `false` and `null` are written as themselves.
+        examples:
+          - content: '{"workflow": "orders.approval", "data": {"orderId": {"type": "String", "value": "ORD-1"}, "amount": {"type": "Long", "value": 120}}, "correlationKey": "ORD-2026-000123"}'
+            canonical: '{"correlationKey":"ORD-2026-000123","data":{"amount":{"type":"Long","value":12e1},"orderId":{"type":"String","value":"ORD-1"}},"workflow":"orders.approval"}'
+            digest: '92ba58e7da4aacae0706a5add1710f0441e27861b404a76d846f0537006851a6'
+          - content: '{"workflow": "w", "data": {"payload": {"type": "Json", "value": {"b": [1.50, true, null], "a": "x"}}, "note": {"type": "String", "value": "Gr\u00fc\u00dfe \ud83d\ude42\u0007\""}}}'
+            canonical: '{"data":{"note":{"type":"String","value":"Grüße 🙂\u0007\""},"payload":{"type":"Json","value":{"a":"x","b":[15e-1,true,null]}}},"workflow":"w"}'
+            digest: 'f50cdaef2b42f96bc4d416f1ab154b01756bf62c9ba7f915112c1499ef561e2c'
+      examples:
+        - name: start
+          headers:
+            Nats-Msg-Id: 'caller-1:ORD-2026-000123:92ba58e7da4aacae0706a5add1710f0441e27861b404a76d846f0537006851a6'
+            traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'
+          payload:
+            requestId: ORD-2026-000123
+            data:
+              orderId: {type: String, value: ORD-1}
+              amount: {type: Long, value: 120}
+            correlationKey: ORD-2026-000123
+        - name: start without data
+          headers:
+            Nats-Msg-Id: 'caller-1:ORD-2026-000124:ce51b7378e23a67ac0c46b911ede20b0e4dea10f612b083a92cfa29f934e2487'
+          payload:
+            requestId: ORD-2026-000124
+    Take:
+      name: take
+      title: Take
+      summary: Asks for the job, if it is Waiting.
+      headers: {$ref: '#/components/schemas/CommandHeaders'}
+      payload: {$ref: '#/components/schemas/Take'}
+      examples:
+        - name: take
+          payload: {instance: '3-17-1', step: CheckCredit, job: '3-17-1-17'}
+    StillWorking:
+      name: stillWorking
+      title: Still working
+      summary: Starts the work bound of the job In processing again.
+      headers: {$ref: '#/components/schemas/CommandHeaders'}
+      payload: {$ref: '#/components/schemas/StillWorking'}
+      examples:
+        - name: still working
+          payload: {instance: '3-17-1', step: CheckCredit, job: '3-17-1-17'}
+    Done:
+      name: done
+      title: Done
+      summary: The job's result, put into the instance.
+      headers: {$ref: '#/components/schemas/CommandHeaders'}
+      payload: {$ref: '#/components/schemas/Done'}
+      examples:
+        - name: done
+          payload:
+            instance: '3-17-1'
+            step: CheckCredit
+            job: '3-17-1-17'
+            try: 1
+            data:
+              creditOk: {type: Boolean, value: true}
+              score: {type: Long, value: 640}
+    Failure:
+      name: failure
+      title: Failure
+      summary: A failure of the job's try.
+      headers: {$ref: '#/components/schemas/CommandHeaders'}
+      payload: {$ref: '#/components/schemas/Failure'}
+      examples:
+        - name: failure
+          payload:
+            instance: '3-17-1'
+            step: CheckCredit
+            job: '3-17-1-17'
+            try: 2
+            failureText: The credit service did not answer
+            triesLeft: 1
+            wait: PT30S
+    BusinessError:
+      name: businessError
+      title: Business error
+      summary: A business error of the job's try.
+      headers: {$ref: '#/components/schemas/CommandHeaders'}
+      payload: {$ref: '#/components/schemas/BusinessError'}
+      examples:
+        - name: business error
+          payload:
+            instance: '3-17-1'
+            step: CheckCredit
+            job: '3-17-1-17'
+            try: 1
+            errorCode: CREDIT_REFUSED
+            errorDetail: The score is below the threshold
+    Load:
+      name: load
+      title: Load
+      summary: One or more workflow files, carried out whole or refused whole.
+      headers: {$ref: '#/components/schemas/CommandHeaders'}
+      payload: {$ref: '#/components/schemas/Load'}
+      examples:
+        - name: load
+          payload:
+            files:
+              - '<?xml version="1.0" encoding="UTF-8"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:camunda="http://camunda.org/schema/1.0/bpmn" id="d" targetNamespace="urn:example"><bpmn:process id="orders.approval" isExecutable="true"><bpmn:startEvent id="Start"/><bpmn:serviceTask id="CheckCredit" camunda:type="external" camunda:topic="check.credit"/><bpmn:endEvent id="End"/><bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="CheckCredit"/><bpmn:sequenceFlow id="f2" sourceRef="CheckCredit" targetRef="End"/></bpmn:process></bpmn:definitions>'
+    Retry:
+      name: retry
+      title: Retry
+      summary: Asks for the step of the instance's incident to be tried again.
+      headers: {$ref: '#/components/schemas/CommandHeaders'}
+      payload: {$ref: '#/components/schemas/InstanceCommand'}
+      examples:
+        - name: retry
+          payload: {instance: '3-17-1'}
+    Restrict:
+      name: restrict
+      title: Restrict
+      summary: Restricts the processing of the instance.
+      headers: {$ref: '#/components/schemas/CommandHeaders'}
+      payload: {$ref: '#/components/schemas/InstanceCommand'}
+      examples:
+        - name: restrict
+          payload: {instance: '3-17-1'}
+    Lift:
+      name: lift
+      title: Lift
+      summary: Lifts the restriction of the instance.
+      headers: {$ref: '#/components/schemas/CommandHeaders'}
+      payload: {$ref: '#/components/schemas/InstanceCommand'}
+      examples:
+        - name: lift
+          payload: {instance: '3-17-1'}
+    Cancel:
+      name: cancel
+      title: Cancel
+      summary: Cancels the instance.
+      headers: {$ref: '#/components/schemas/CommandHeaders'}
+      payload: {$ref: '#/components/schemas/InstanceCommand'}
+      examples:
+        - name: cancel
+          payload: {instance: '3-17-1'}
+    WaitPassed:
+      name: waitPassed
+      title: Wait time passed
+      summary: Makes the job Waiting, if no later decision has changed it.
+      payload: {$ref: '#/components/schemas/TimeKeeperCommand'}
+      examples:
+        - name: wait time passed
+          payload: {job: '3-17-1-17', revision: 52}
+    BoundPassed:
+      name: boundPassed
+      title: Work bound passed
+      summary: Makes the job Waiting, if no later decision has changed it.
+      payload: {$ref: '#/components/schemas/TimeKeeperCommand'}
+      examples:
+        - name: work bound passed
+          payload: {job: '3-17-1-17', revision: 48}
+    GoOn:
+      name: goOn
+      title: Go on
+      summary: >-
+        Asks for what one decision does not do: a further call, a further calling instance moved on, or the called
+        instances a cancel's batch did not hold; changes nothing when a later decision has changed the instance it
+        names. A cancel's go on also names the first instance below that the cancel did not end, from which its
+        decision ends the chain without reading the Terminated instance it names.
+      headers: {$ref: '#/components/schemas/GoOnHeaders'}
+      payload: {$ref: '#/components/schemas/GoOn'}
+      x-message-identity:
+        form: '<instance>:<revision>'
+      examples:
+        - name: go on
+          headers: {Nats-Msg-Id: '3-17-2:17'}
+          payload: {instance: '3-17-2', revision: 17}
+        - name: a cancel's go on
+          headers: {Nats-Msg-Id: '3-998-1:2000'}
+          payload: {instance: '3-998-1', revision: 2000, below: '3-999-1'}
+    Head:
+      name: head
+      title: Part head
+      summary: The engine that holds the part, its takeover and the last command decided.
+      payload: {$ref: '#/components/schemas/Head'}
+      examples:
+        - name: head of a decision
+          payload: {kind: head, holder: n1, takeover: 12, decided: 41}
+        - name: head of a takeover
+          payload: {kind: head, holder: n2, takeover: null, decided: 41}
+    Instance:
+      name: instance
+      title: Instance
+      summary: An instance of a workflow version.
+      payload: {$ref: '#/components/schemas/Instance'}
+      examples:
+        - name: active
+          payload:
+            kind: instance
+            id: '3-17-1'
+            workflow: orders.approval
+            version: 2
+            step: CheckCredit
+            state: ACTIVE
+            revision: 17
+            data:
+              orderId: {type: String, value: ORD-1}
+              amount: {type: Long, value: 120}
+            correlationKey: ORD-2026-000123
+        - name: at an incident
+          payload:
+            kind: instance
+            id: '3-17-1'
+            workflow: orders.approval
+            version: 2
+            step: CheckCredit
+            state: ACTIVE
+            revision: 60
+            data:
+              orderId: {type: String, value: ORD-1}
+            incident:
+              code: BUS_RETRIES_EXHAUSTED
+              reason: The failure spent the last try of step CheckCredit
+              job: '3-17-1-17'
+              failureText: The credit service did not answer
+        - name: faulted
+          payload:
+            kind: instance
+            id: '3-17-1'
+            workflow: orders.approval
+            version: 2
+            step: CheckCredit
+            state: FAULTED
+            revision: 61
+            data: {}
+            fault: {code: SYS_FOLD_UNPROCESSABLE, reason: The engine met an error it did not foresee at step CheckCredit}
+        - name: calling and called
+          payload:
+            kind: instance
+            id: '3-17-2'
+            workflow: orders.shipping
+            version: 1
+            step: Pack
+            state: ACTIVE
+            revision: 17
+            data: {}
+            callingInstance: '3-17-1'
+    Job:
+      name: job
+      title: Job
+      summary: The work given to a worker when an instance reaches a service task.
+      payload: {$ref: '#/components/schemas/Job'}
+      examples:
+        - name: waiting
+          payload:
+            kind: job
+            id: '3-17-1-17'
+            instance: '3-17-1'
+            step: CheckCredit
+            type: check.credit
+            try: 1
+            triesLeft: 3
+            state: WAITING
+            revision: 17
+            data:
+              orderId: {type: String, value: ORD-1}
+        - name: retry waiting
+          payload:
+            kind: job
+            id: '3-17-1-17'
+            instance: '3-17-1'
+            step: CheckCredit
+            type: check.credit
+            try: 1
+            triesLeft: 2
+            state: RETRY_WAITING
+            revision: 24
+            data:
+              orderId: {type: String, value: ORD-1}
+            wait: PT10S
+        - name: incident
+          payload:
+            kind: job
+            id: '3-17-1-17'
+            instance: '3-17-1'
+            step: CheckCredit
+            type: check.credit
+            try: 1
+            triesLeft: 3
+            state: INCIDENT
+            revision: 33
+            data: {}
+            incident:
+              code: BUS_UNHANDLED_BPMN_ERROR
+              reason: The workflow gives no path for the business error of step CheckCredit
+              errorCode: CREDIT_REFUSED
+              errorDetail: The score is below the threshold
+    JobOnChannel:
+      name: jobOnChannel
+      title: Job on its channel
+      summary: The job record as the decision that made it Waiting wrote it.
+      headers: {$ref: '#/components/schemas/JobHeaders'}
+      payload: {$ref: '#/components/schemas/Job'}
+      x-message-identity:
+        form: '<job>:<revision>'
+      examples:
+        - name: waiting
+          headers:
+            Nats-Msg-Id: '3-17-1-17:17'
+          payload:
+            kind: job
+            id: '3-17-1-17'
+            instance: '3-17-1'
+            step: CheckCredit
+            type: check.credit
+            try: 1
+            triesLeft: 3
+            state: WAITING
+            revision: 17
+            data:
+              orderId: {type: String, value: ORD-1}
+    Version:
+      name: version
+      title: Workflow version
+      summary: A version of a workflow, as a load created it.
+      payload: {$ref: '#/components/schemas/Version'}
+      examples:
+        - name: version
+          payload:
+            kind: version
+            workflow: orders.approval
+            version: 2
+            load: 9
+            bpmn: '<?xml version="1.0" encoding="UTF-8"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:camunda="http://camunda.org/schema/1.0/bpmn" id="d" targetNamespace="urn:example"><bpmn:process id="orders.approval" isExecutable="true"><bpmn:startEvent id="Start"/><bpmn:serviceTask id="CheckCredit" camunda:type="external" camunda:topic="check.credit"/><bpmn:endEvent id="End"/><bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="CheckCredit"/><bpmn:sequenceFlow id="f2" sourceRef="CheckCredit" targetRef="End"/></bpmn:process></bpmn:definitions>'
+            steps:
+              - {step: CheckCredit, what: TASK, type: check.credit, tries: 3, wait: PT10S}
+              - {step: End, what: END}
+    Outcome:
+      name: outcome
+      title: Command outcome
+      summary: Whether the command was carried out or refused.
+      payload: {$ref: '#/components/schemas/Outcome'}
+      examples:
+        - name: a start carried out
+          payload: {kind: outcome, command: 17, result: CARRIED_OUT, instance: '3-17-1'}
+        - name: a load carried out
+          payload:
+            kind: outcome
+            command: 9
+            result: CARRIED_OUT
+            versions:
+              - {workflow: orders.approval, version: 2}
+        - name: refused
+          payload:
+            kind: outcome
+            command: 18
+            result: REFUSED
+            code: VAL_PAYLOAD_TOO_LARGE
+            reason: The command is over the command limit of 262144 bytes
+        - name: a load refused
+          payload:
+            kind: outcome
+            command: 10
+            result: REFUSED
+            code: VAL_BPMN_DIALECT_VIOLATION
+            reason: The exclusiveGateway Decide of workflow orders.approval is outside what the product runs; remove it
+            refusals:
+              - workflow: orders.approval
+                code: VAL_BPMN_DIALECT_VIOLATION
+                reason: The exclusiveGateway Decide of workflow orders.approval is outside what the product runs; remove it
+              - code: VAL_BPMN_PARSE_FAILED
+                reason: The load's file 2 is not BPMN 2.0 the model library reads at line 1; correct the file
+    Release:
+      name: release
+      title: Release record
+      summary: The release that last wrote the broker's records.
+      payload: {$ref: '#/components/schemas/Release'}
+      examples:
+        - name: release
+          payload: {kind: release, release: 1.0.0}
+
+  schemas:
+    # ---- headers ----------------------------------------------------------------------------------------------------
+    CommandHeaders:
+      type: object
+      properties:
+        traceparent: {$ref: '#/components/schemas/TraceParent'}
+        tracestate: {$ref: '#/components/schemas/TraceState'}
+    StartHeaders:
+      type: object
+      required: [Nats-Msg-Id]
+      properties:
+        Nats-Msg-Id:
+          type: string
+          description: '`<sender>:<requestId>:<digest>` (the Start message''s `x-message-identity`).'
+          pattern: '^[^.*>\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+:[A-Za-z0-9/_=.-]{1,256}:[0-9a-f]{64}$'
+        traceparent: {$ref: '#/components/schemas/TraceParent'}
+        tracestate: {$ref: '#/components/schemas/TraceState'}
+    JobHeaders:
+      type: object
+      required: [Nats-Msg-Id]
+      properties:
+        Nats-Msg-Id:
+          type: string
+          description: '`<job>:<revision>`: the job and the decision that made it Waiting.'
+          pattern: '^[1-9][0-9]*-[1-9][0-9]*-[1-9][0-9]*-[1-9][0-9]*:[1-9][0-9]*$'
+        traceparent: {$ref: '#/components/schemas/TraceParent'}
+        tracestate: {$ref: '#/components/schemas/TraceState'}
+    GoOnHeaders:
+      type: object
+      required: [Nats-Msg-Id]
+      properties:
+        Nats-Msg-Id:
+          type: string
+          description: >-
+            `<instance>:<revision>`: the instance the go on names and the decision that gave it, so that the duplicate
+            window drops it when an engine that took the part over writes it again.
+          pattern: '^[1-9][0-9]*-[1-9][0-9]*-[1-9][0-9]*:[1-9][0-9]*$'
+        traceparent: {$ref: '#/components/schemas/TraceParent'}
+        tracestate: {$ref: '#/components/schemas/TraceState'}
+    TraceParent:
+      type: string
+      description: A W3C trace context `traceparent`.
+      pattern: '^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'
+    TraceState:
+      type: string
+      description: A W3C trace context `tracestate`.
+
+    # ---- commands ---------------------------------------------------------------------------------------------------
+    Start:
+      type: object
+      required: [requestId]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+          x-data-contract: DC-002
+        data:
+          $ref: '#/components/schemas/DataMap'
+          description: The starting data; left out, or `{}`, when the start carries none.
+          x-data-contract: [DC-003, DC-005, DC-006]
+        correlationKey:
+          $ref: '#/components/schemas/CorrelationKey'
+          x-data-contract: DC-004
+    Take:
+      $ref: '#/components/schemas/JobReference'
+    StillWorking:
+      $ref: '#/components/schemas/JobReference'
+    JobReference:
+      type: object
+      description: The instance, step and job a worker command names; the job must be of that instance and step.
+      required: [instance, step, job]
+      properties:
+        instance:
+          $ref: '#/components/schemas/InstanceId'
+          x-data-contract: DC-007
+        step:
+          $ref: '#/components/schemas/StepId'
+          x-data-contract: DC-007
+        job:
+          $ref: '#/components/schemas/JobId'
+          x-data-contract: DC-007
+    Done:
+      type: object
+      required: [instance, step, job, try]
+      properties:
+        instance:
+          $ref: '#/components/schemas/InstanceId'
+          x-data-contract: DC-007
+        step:
+          $ref: '#/components/schemas/StepId'
+          x-data-contract: DC-007
+        job:
+          $ref: '#/components/schemas/JobId'
+          x-data-contract: DC-007
+        try:
+          $ref: '#/components/schemas/Try'
+          x-data-contract: DC-008
+        data:
+          $ref: '#/components/schemas/DataMap'
+          description: The result data; left out, or `{}`, when the job gives none.
+          x-data-contract: DC-009
+    Failure:
+      type: object
+      required: [instance, step, job, try]
+      properties:
+        instance:
+          $ref: '#/components/schemas/InstanceId'
+          x-data-contract: DC-007
+        step:
+          $ref: '#/components/schemas/StepId'
+          x-data-contract: DC-007
+        job:
+          $ref: '#/components/schemas/JobId'
+          x-data-contract: DC-007
+        try:
+          $ref: '#/components/schemas/Try'
+          x-data-contract: DC-008
+        failureText:
+          type: string
+          description: Kept cut at the failure text limit, measured in UTF-8 bytes (2 KiB unless set).
+          x-data-contract: DC-010
+        triesLeft:
+          type: integer
+          minimum: 0
+          description: The tries the failure leaves; beyond the tries left, the tries left apply.
+          x-data-contract: DC-011
+        wait:
+          $ref: '#/components/schemas/Duration'
+          description: The wait before the next try; beyond the workflow's wait, the workflow's applies.
+          x-data-contract: DC-012
+    BusinessError:
+      type: object
+      required: [instance, step, job, try, errorCode]
+      properties:
+        instance:
+          $ref: '#/components/schemas/InstanceId'
+          x-data-contract: DC-007
+        step:
+          $ref: '#/components/schemas/StepId'
+          x-data-contract: DC-007
+        job:
+          $ref: '#/components/schemas/JobId'
+          x-data-contract: DC-007
+        try:
+          $ref: '#/components/schemas/Try'
+          x-data-contract: DC-008
+        errorCode:
+          type: string
+          minLength: 1
+          description: The worker's code for the business error.
+          x-data-contract: DC-013
+        errorDetail:
+          type: string
+          x-data-contract: DC-014
+    Load:
+      type: object
+      required: [files]
+      properties:
+        files:
+          type: array
+          minItems: 1
+          description: The workflow files, each a BPMN 2.0 document drawn for Camunda 7, as its text.
+          items: {type: string, minLength: 1}
+          x-data-contract: DC-015
+    InstanceCommand:
+      type: object
+      description: A retry, restrict, lift or cancel; the channel names which.
+      required: [instance]
+      properties:
+        instance:
+          $ref: '#/components/schemas/InstanceId'
+          x-data-contract: DC-016
+    TimeKeeperCommand:
+      type: object
+      description: A wait time passed or a work bound passed; the channel names which.
+      required: [job, revision]
+      properties:
+        job:
+          $ref: '#/components/schemas/JobId'
+          description: The job whose time has passed.
+        revision:
+          $ref: '#/components/schemas/Position'
+          description: The job's revision when the time keeper read it, the last decision it saw for the job.
+    GoOn:
+      type: object
+      description: What one decision does not do, asked for by the part processor of the instance's part.
+      required: [instance, revision]
+      properties:
+        instance:
+          $ref: '#/components/schemas/InstanceId'
+          description: >-
+            The instance the decision left where the go on takes it up; for a cancel's go on, the last instance the
+            cancel ended.
+        revision:
+          $ref: '#/components/schemas/Position'
+          description: The decision that gave the go on, the last that changed the instance.
+        below:
+          $ref: '#/components/schemas/InstanceId'
+          description: >-
+            For a cancel's go on only: the first instance below the one it names that the cancel did not end, from
+            which the go on ends the chain.
+
+    # ---- entities ---------------------------------------------------------------------------------------------------
+    Instance:
+      type: object
+      description: >-
+        An instance Faulted because its record could not be read carries its identity, its workflow and empty data, and
+        no version or step; every other instance carries both.
+      required: [kind, id, workflow, state, revision, data]
+      if: {properties: {state: {not: {const: FAULTED}}}}
+      then: {required: [version, step]}
+      properties:
+        kind: {const: instance}
+        id:
+          $ref: '#/components/schemas/InstanceId'
+          x-data-contract: DC-020
+        workflow:
+          $ref: '#/components/schemas/WorkflowName'
+          x-data-contract: DC-001
+        version:
+          type: integer
+          minimum: 1
+          description: The version of the workflow the instance is bound to until it ends.
+          x-data-contract: DC-018
+        step:
+          $ref: '#/components/schemas/StepId'
+          description: Where the instance stands in its workflow.
+          x-data-contract: DC-022
+        state:
+          type: string
+          enum: [ACTIVE, RESTRICTED, FAULTED, COMPLETE, TERMINATED]
+          x-data-contract: DC-023
+        revision:
+          $ref: '#/components/schemas/Revision'
+          x-data-contract: DC-024
+        data:
+          $ref: '#/components/schemas/DataMap'
+          x-data-contract: [DC-005, DC-006]
+        correlationKey:
+          $ref: '#/components/schemas/CorrelationKey'
+          x-data-contract: DC-004
+        incident:
+          $ref: '#/components/schemas/Incident'
+          description: The incident of the step where the instance stands; it names the step's job when the step has one.
+          x-data-contract: DC-029
+        fault:
+          $ref: '#/components/schemas/Fault'
+          description: Why the engine moves the instance no more.
+          x-data-contract: DC-030
+        calledInstance:
+          $ref: '#/components/schemas/InstanceId'
+          description: The instance it called.
+          x-data-contract: DC-031
+        callingInstance:
+          $ref: '#/components/schemas/InstanceId'
+          description: The instance that called it.
+          x-data-contract: DC-031
+    Job:
+      type: object
+      description: A job carries its wait while it is Retry waiting, and in no other state.
+      required: [kind, id, instance, step, type, try, triesLeft, state, revision, data]
+      if: {properties: {state: {const: RETRY_WAITING}}}
+      then: {required: [wait]}
+      else: {not: {required: [wait]}}
+      properties:
+        kind: {const: job}
+        id:
+          $ref: '#/components/schemas/JobId'
+          x-data-contract: DC-021
+        instance:
+          $ref: '#/components/schemas/InstanceId'
+          x-data-contract: DC-020
+        step:
+          $ref: '#/components/schemas/StepId'
+          x-data-contract: DC-022
+        type:
+          $ref: '#/components/schemas/JobType'
+          x-data-contract: DC-028
+        try:
+          $ref: '#/components/schemas/Try'
+          x-data-contract: DC-008
+        triesLeft:
+          type: integer
+          minimum: 0
+          x-data-contract: DC-026
+        wait:
+          $ref: '#/components/schemas/Duration'
+          description: >-
+            While the job is Retry waiting, the wait before its next try: the workflow's, or a failure's shorter
+            one.
+          x-data-contract: DC-035
+        state:
+          type: string
+          enum: [WAITING, IN_PROCESSING, RETRY_WAITING, INCIDENT, DONE, CANCELLED]
+          x-data-contract: DC-025
+        revision:
+          $ref: '#/components/schemas/Revision'
+          x-data-contract: DC-024
+        data:
+          $ref: '#/components/schemas/DataMap'
+          description: The instance's data as it stood when the job was issued.
+          x-data-contract: DC-027
+        incident:
+          $ref: '#/components/schemas/Incident'
+          description: The job's incident, with the worker's report.
+          x-data-contract: DC-029
+    Version:
+      type: object
+      description: >-
+        The file as the load carried it and the workflow reader's form of it; the other parts run the version from its
+        form and read no workflow file again.
+      required: [kind, workflow, version, load, bpmn, steps]
+      properties:
+        kind: {const: version}
+        workflow:
+          $ref: '#/components/schemas/WorkflowName'
+          x-data-contract: DC-001
+        version:
+          type: integer
+          minimum: 1
+          x-data-contract: DC-018
+        load:
+          $ref: '#/components/schemas/Position'
+          description: The load that created the version, by its position in part one's commands.
+          x-data-contract: DC-034
+        bpmn:
+          type: string
+          minLength: 1
+          description: >-
+            The workflow file as the load carried it. It holds each service task's job type and retry cycle; a
+            service task that gives no retry cycle has the product's default.
+          x-data-contract: [DC-015, DC-019, DC-028]
+        steps:
+          type: array
+          minItems: 1
+          description: >-
+            The workflow reader's form of the file: the steps after the start event in the order of their line, the
+            end event last.
+          items: {$ref: '#/components/schemas/Step'}
+          x-data-contract: DC-015
+    Step:
+      type: object
+      description: >-
+        A step of a workflow version, as the workflow reader read it from the file: a service task with its job type,
+        tries and wait; a call with the workflow and the version it starts and the data it copies in and out; or the
+        end event.
+      required: [step, what]
+      allOf:
+        - if: {properties: {what: {const: TASK}}}
+          then: {required: [type, tries, wait]}
+        - if: {properties: {what: {const: CALL}}}
+          then: {required: [workflow, binding]}
+        - if: {properties: {binding: {enum: [NUMBER, LOAD]}}, required: [binding]}
+          then: {required: [version]}
+      properties:
+        step: {$ref: '#/components/schemas/StepId'}
+        what:
+          type: string
+          enum: [TASK, CALL, END]
+        type:
+          $ref: '#/components/schemas/JobType'
+          description: A task's job type, its `camunda:topic`.
+          x-data-contract: DC-028
+        tries:
+          type: integer
+          minimum: 1
+          description: A task's tries in all, its retry cycle's count, or 3 when it gives none.
+          x-data-contract: DC-019
+        wait:
+          $ref: '#/components/schemas/Duration'
+          description: A task's wait before each new try, its retry cycle's duration, or 10 seconds when it gives none.
+          x-data-contract: DC-019
+        workflow:
+          $ref: '#/components/schemas/WorkflowName'
+          description: The workflow a call starts.
+          x-data-contract: DC-001
+        binding:
+          type: string
+          enum: [LATEST, NUMBER, LOAD]
+          description: >-
+            The version a call starts: the latest, the one its number names, or the one the load that created this
+            version carried.
+        version:
+          type: integer
+          minimum: 1
+          description: >-
+            The number of the version a call starts: the one its binding NUMBER names, or, for LOAD, the number the
+            load that created this version gave the called workflow.
+          x-data-contract: DC-018
+        in:
+          type: array
+          description: >-
+            A call's `camunda:in` items, in the order of the file: each copied from the calling instance into the called
+            one under its target name.
+          items: {$ref: '#/components/schemas/Copy'}
+          x-data-contract: DC-005
+        out:
+          type: array
+          description: >-
+            A call's `camunda:out` items, in the order of the file: each copied from the called instance into the
+            calling one under its target name.
+          items: {$ref: '#/components/schemas/Copy'}
+          x-data-contract: DC-005
+    Copy:
+      type: object
+      description: One data item a call copies, by its name in the instance it comes from and in the one it goes to.
+      required: [source, target]
+      properties:
+        source: {$ref: '#/components/schemas/DataItemName'}
+        target: {$ref: '#/components/schemas/DataItemName'}
+    Outcome:
+      type: object
+      required: [kind, command, result]
+      properties:
+        kind: {const: outcome}
+        command:
+          $ref: '#/components/schemas/Position'
+          description: The command's position.
+        result:
+          type: string
+          enum: [CARRIED_OUT, REFUSED]
+          x-data-contract: DC-032
+        code:
+          $ref: '#/components/schemas/Code'
+          description: The refusal's code.
+          x-data-contract: DC-032
+        reason:
+          $ref: '#/components/schemas/Reason'
+          description: The refusal's reason.
+          x-data-contract: DC-032
+        instance:
+          $ref: '#/components/schemas/InstanceId'
+          description: The instance a start carried out made.
+          x-data-contract: DC-020
+        versions:
+          type: array
+          description: For a load carried out, the version of each workflow it carried.
+          items:
+            type: object
+            required: [workflow, version]
+            properties:
+              workflow:
+                $ref: '#/components/schemas/WorkflowName'
+                x-data-contract: DC-001
+              version:
+                type: integer
+                minimum: 1
+                x-data-contract: DC-018
+          x-data-contract: DC-018
+        refusals:
+          type: array
+          minItems: 1
+          description: >-
+            For a load refused for its workflows, each workflow it refuses, in the order of its files, with the first
+            check the workflow fails; the outcome's code and reason are the first of them.
+          items:
+            type: object
+            required: [code, reason]
+            properties:
+              workflow:
+                $ref: '#/components/schemas/WorkflowName'
+                description: The workflow refused; left out when its file names none by the name rule, and the reason then names the file by its place in the load.
+                x-data-contract: DC-001
+              code:
+                $ref: '#/components/schemas/Code'
+                x-data-contract: DC-032
+              reason:
+                $ref: '#/components/schemas/Reason'
+                x-data-contract: DC-032
+          x-data-contract: DC-032
+      if: {properties: {result: {const: REFUSED}}}
+      then: {required: [code, reason]}
+    Head:
+      type: object
+      required: [kind, holder, takeover, decided]
+      properties:
+        kind: {const: head}
+        holder:
+          $ref: '#/components/schemas/EngineName'
+          description: The engine that holds the part.
+          x-data-contract: DC-033
+        takeover:
+          oneOf:
+            - $ref: '#/components/schemas/Position'
+            - type: 'null'
+          description: >-
+            The position at which the broker stored the head that took the part; null on that head itself, whose
+            position is known only once it is stored.
+        decided:
+          type: integer
+          minimum: 0
+          description: The position of the last command decided; 0 before the part's first.
+    Release:
+      type: object
+      required: [kind, release]
+      properties:
+        kind: {const: release}
+        release:
+          type: string
+          pattern: '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          x-data-contract: DC-033
+
+    # ---- parts of records -------------------------------------------------------------------------------------------
+    DataMap:
+      type: object
+      description: Data items by name; the engine handles an item by its name only.
+      propertyNames: {$ref: '#/components/schemas/DataItemName'}
+      additionalProperties: {$ref: '#/components/schemas/DataValue'}
+    DataItemName:
+      type: string
+      description: At least one character, none of them a control character or one outside the Basic Multilingual Plane.
+      pattern: '^[\x20-\x7E\u00A0-\uD7FF\uE000-\uFFFF]+$'
+    DataValue:
+      type: object
+      description: >-
+        A data value as Camunda 7 types it: its type and its value, which may be null. The engine checks
+        the type and carries the value as the same JSON value, numbers exactly, without reading it; the
+        forms below are what a sender writes and a reader of the value relies on. A `Date` is written as Camunda 7
+        writes it, `yyyy-MM-dd'T'HH:mm:ss.SSSZ`; `Bytes` in base64; `Json` as the JSON value itself.
+      required: [type, value]
+      properties:
+        type:
+          type: string
+          enum: [String, Long, Double, Boolean, Date, Json, Bytes]
+        value: {}
+      allOf:
+        - if: {properties: {type: {const: String}}}
+          then: {properties: {value: {type: [string, 'null']}}}
+        - if: {properties: {type: {const: Long}}}
+          then: {properties: {value: {type: [integer, 'null'], minimum: -9223372036854775808, maximum: 9223372036854775807}}}
+        - if: {properties: {type: {const: Double}}}
+          then: {properties: {value: {type: [number, 'null']}}}
+        - if: {properties: {type: {const: Boolean}}}
+          then: {properties: {value: {type: [boolean, 'null']}}}
+        - if: {properties: {type: {const: Date}}}
+          then: {properties: {value: {type: [string, 'null'], pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}[+-][0-9]{4}$'}}}
+        - if: {properties: {type: {const: Bytes}}}
+          then: {properties: {value: {type: [string, 'null'], pattern: '^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$'}}}
+    Incident:
+      type: object
+      description: >-
+        Why a step cannot move on by itself, with the worker's report when there is one: its failure text, or its
+        error code and detail.
+      required: [code, reason]
+      properties:
+        code: {$ref: '#/components/schemas/Code'}
+        reason: {$ref: '#/components/schemas/Reason'}
+        job:
+          $ref: '#/components/schemas/JobId'
+          description: On an instance, the job of its step, when the step has one.
+        failureText: {type: string}
+        errorCode: {type: string}
+        errorDetail: {type: string}
+    Fault:
+      type: object
+      required: [code, reason]
+      properties:
+        code: {$ref: '#/components/schemas/Code'}
+        reason: {$ref: '#/components/schemas/Reason'}
+
+    # ---- forms ------------------------------------------------------------------------------------------------------
+    Ordinal:
+      type: string
+      description: A whole number from 1 as a subject token, in decimal with no leading zero.
+      pattern: '^[1-9][0-9]*$'
+    Position:
+      type: integer
+      minimum: 1
+      description: A position the broker gave a command in its part's commands.
+    Revision:
+      type: integer
+      minimum: 1
+      description: The position of the last decision that changed the record.
+    Try:
+      type: integer
+      minimum: 1
+    InstanceId:
+      type: string
+      description: >-
+        `<part>-<position>-<k>`: the part, the position of the command whose decision made the instance, and its
+        place among the instances that decision made, from 1. A start makes one instance, and every call made in the
+        same decision one more, in the caller's part. The identity names its part and carries no other
+        content.
+      pattern: '^[1-9][0-9]*-[1-9][0-9]*-[1-9][0-9]*$'
+    JobId:
+      type: string
+      description: >-
+        `<instance>-<position>`: the instance and the position of the command whose decision issued the job. An
+        instance has at most one open job at a time, so one decision issues at most one job for it.
+      pattern: '^[1-9][0-9]*-[1-9][0-9]*-[1-9][0-9]*-[1-9][0-9]*$'
+    StepId:
+      type: string
+      minLength: 1
+      description: The `id` of the element of the workflow version.
+    WorkflowName:
+      type: string
+      minLength: 1
+      maxLength: 256
+      description: Letters A–Z and a–z, digits and `- _ / =`, in segments joined by single dots, none empty.
+      pattern: '^[A-Za-z0-9_/=-]+(\.[A-Za-z0-9_/=-]+)*$'
+    JobType:
+      type: string
+      minLength: 1
+      maxLength: 256
+      description: >-
+        Segments joined by single dots, none empty; no whitespace, control character, `*`, `>` or character
+        outside the Basic Multilingual Plane; not beginning with `_`.
+      pattern: '^(?!_)[\x21-\x29\x2B-\x2D\x2F-\x3D\x3F-\x7E\u00A1-\u167F\u1681-\u1FFF\u200B-\u2027\u202A-\u202E\u2030-\u205E\u2060-\u2FFF\u3001-\uD7FF\uE000-\uFFFF]+(\.[\x21-\x29\x2B-\x2D\x2F-\x3D\x3F-\x7E\u00A1-\u167F\u1681-\u1FFF\u200B-\u2027\u202A-\u202E\u2030-\u205E\u2060-\u2FFF\u3001-\uD7FF\uE000-\uFFFF]+)*$'
+    Sender:
+      type: string
+      minLength: 1
+      description: >-
+        A client's identity as the identity service gives it, which is also its name on the broker: no dot,
+        whitespace, control character, `*` or `>`.
+      pattern: '^[^.*>\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$'
+    EngineName:
+      type: string
+      minLength: 1
+      description: An engine's name, the name of the server it runs beside, in the form of a sender's identity.
+      pattern: '^[^.*>\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$'
+    RequestId:
+      type: string
+      minLength: 1
+      maxLength: 256
+      description: Letters A–Z and a–z, digits and `/ _ = . -`.
+      pattern: '^[A-Za-z0-9/_=.-]+$'
+    CorrelationKey:
+      type: string
+      description: Any characters, at most the correlation key limit in Unicode code points (255 unless set).
+    Duration:
+      type: string
+      description: An ISO 8601 duration of days, hours, minutes and seconds, such as `PT10S`; at least zero, at most
+        nine digits after the seconds' point, and under 2^63 seconds in all.
+      pattern: '^P(?!$)([0-9]+D)?(T(?=[0-9])([0-9]+H)?([0-9]+M)?([0-9]+(\.[0-9]+)?S)?)?$'
+    Code:
+      type: string
+      description: A refusal or failure code, its class (`VAL`, `BUS`, `RES`, `SYS` or `AUTH`) then its name.
+      pattern: '^(VAL|BUS|RES|SYS|AUTH)_[A-Z0-9]+(_[A-Z0-9]+)*$'
+    Reason:
+      type: string
+      minLength: 1
+      description: What the code means here, naming items, steps, elements and limits, never a value.

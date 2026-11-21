@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to this project are recorded here. The project follows semantic versioning; until 1.0 a minor
+release may change what an earlier one did.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-11-21
+
+The first public release.
+
+- The engine program: commands decided one at a time per part, each decision one batch written to the broker,
+  conditional on the part's head; the engine beside each part's leader holds the part, and the engine beside the new
+  leader takes it over when an engine or a server stops.
+- Workflows of external service tasks and call activities, in a line from the start event to the end event, loaded
+  whole or refused whole, versioned by content.
+- Jobs with retry cycles, work bounds, incidents and business errors; retry, restrict, lift and cancel of instances.
+- The client and worker libraries, each with its public API pinned by its signature file.
+- The wire contract, `docs/03_architecture/api/asyncapi.yaml`.
+- The image: one NATS server and the engine beside it, built by `make package image`. Given the `COMMIT` and
+  `SOURCE_DATE_EPOCH` this entry names, a clone of this release builds the release's image, named by the digest this
+  entry gives, until Alpine publishes a fix of a package the image takes:
+  `COMMIT=56b2d70a`, `SOURCE_DATE_EPOCH=1795225420`,
+  `sha256:9a0f8df7f94559bd5c91a28966d97e5507921aa646ae7f65331f23ba08a69738`.
+- Licences: the engine under the Business Source License 1.1: production use for your own purposes is free, offering
+  it to others as a hosted or managed workflow service needs a commercial licence, and each version is
+  AGPL-3.0-only four years after it is published. The libraries, the wire contract and the API signatures under
+  Apache-2.0.
+
+Where a workflow behaves differently from Camunda 7, and what this release does not yet run, are listed in the
+architecture overview: [where it differs from Camunda 7](docs/ARCHITECTURE_OVERVIEW.md#where-it-differs-from-camunda-7)
+and [not yet in this release](docs/ARCHITECTURE_OVERVIEW.md#not-yet-in-this-release). The settings and their defaults
+are in its [settings](docs/ARCHITECTURE_OVERVIEW.md#settings) table; the image carries NATS 2.15.3, and the libraries
+are built for Java 21.
+
+Known limits:
+
+- Before 1.0.0 an update starts on an emptied broker: the records of the earlier release are removed, and the client
+  and worker libraries are used with the engine of their own release.
+- A NATS server cut off from the others may name itself a part's leader until it steps down, once it has heard from no
+  other server for 10 seconds, checked every 10 seconds; a client reading through it may read a stale value then.
+  The engine beside it stores nothing in that window, since every write is conditional on the part's head.
+- A record not yet written to disk is lost when every server holding most of its copies stops at once, as in a power
+  cut; the system is then restored from a backup.
+- After a restore, instance and job identities given after the backup was taken may be given again.
+- Calls have no depth limit: a workflow that calls itself with no step that stops it can fill the broker.
+- The metrics endpoint answers an unknown `debug` parameter with a one-line 500; keep it inside your network.
+- No penetration test has been run yet; one is run before the first release reaches a customer.

@@ -1,0 +1,3 @@
+This image carries the NATS server (nats-server), copied unchanged from the official image named in the label
+com.threeai.zoumadi.nats-server. The NATS server is licensed under the Apache License, Version 2.0, whose text is in
+LICENSE beside this file. Source: https://github.com/nats-io/nats-server

@@ -1,0 +1,13 @@
+# The build context is the repository; the image takes only these. Everything else, such as a test run's secrets
+# under a target directory, stays out of the context.
+*
+!LICENSE
+!LICENSE-AGPL-3.0
+!NOTICE
+!licenses
+!deploy/image/THIRD-PARTY.txt
+!deploy/image/NOTICE
+!deploy/image/NOTICE-cibseven
+!deploy/image/entrypoint.sh
+!engine/target/lib
+!engine/target/zoumadi-engine.jar

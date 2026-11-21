@@ -1,0 +1,3 @@
+This image carries CIBSeven's BPMN model library (cibseven-bpmn-model and cibseven-xml-model, release 2.2.0), unchanged,
+under /opt/zoumadi/lib; the engine's workflow reader reads workflow files with it. The library is licensed under the
+Apache License, Version 2.0, whose text is in LICENSE beside this file. Source: https://github.com/cibseven/cibseven

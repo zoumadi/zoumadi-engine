@@ -1,0 +1,25 @@
+com.threeai.zoumadi.worker.Job class final
+com.threeai.zoumadi.worker.Job public com.threeai.zoumadi.client.Outcome businessError(java.lang.String, java.lang.String) throws com.threeai.zoumadi.client.NotAccepted, com.threeai.zoumadi.client.NotKnown, java.lang.InterruptedException
+com.threeai.zoumadi.worker.Job public com.threeai.zoumadi.client.Outcome done() throws com.threeai.zoumadi.client.NotAccepted, com.threeai.zoumadi.client.NotKnown, java.lang.InterruptedException
+com.threeai.zoumadi.worker.Job public com.threeai.zoumadi.client.Outcome done(java.lang.String) throws com.threeai.zoumadi.client.NotAccepted, com.threeai.zoumadi.client.NotKnown, java.lang.InterruptedException
+com.threeai.zoumadi.worker.Job public com.threeai.zoumadi.client.Outcome failure(java.lang.String) throws com.threeai.zoumadi.client.NotAccepted, com.threeai.zoumadi.client.NotKnown, java.lang.InterruptedException
+com.threeai.zoumadi.worker.Job public com.threeai.zoumadi.client.Outcome failure(java.lang.String, java.lang.Integer, java.time.Duration) throws com.threeai.zoumadi.client.NotAccepted, com.threeai.zoumadi.client.NotKnown, java.lang.InterruptedException
+com.threeai.zoumadi.worker.Job public com.threeai.zoumadi.client.Outcome stillWorking() throws com.threeai.zoumadi.client.NotAccepted, com.threeai.zoumadi.client.NotKnown, java.lang.InterruptedException
+com.threeai.zoumadi.worker.Job public com.threeai.zoumadi.worker.Job trace(java.lang.String, java.lang.String)
+com.threeai.zoumadi.worker.Job public int triesLeft()
+com.threeai.zoumadi.worker.Job public int tryNumber()
+com.threeai.zoumadi.worker.Job public java.lang.String data()
+com.threeai.zoumadi.worker.Job public java.lang.String id()
+com.threeai.zoumadi.worker.Job public java.lang.String instance()
+com.threeai.zoumadi.worker.Job public java.lang.String step()
+com.threeai.zoumadi.worker.Job public java.lang.String traceparent()
+com.threeai.zoumadi.worker.Job public java.lang.String tracestate()
+com.threeai.zoumadi.worker.Job public java.lang.String type()
+com.threeai.zoumadi.worker.JobHandler interface
+com.threeai.zoumadi.worker.JobHandler public abstract void handle(com.threeai.zoumadi.worker.Job) throws java.lang.Exception
+com.threeai.zoumadi.worker.ZoumadiWorker class final implements java.lang.AutoCloseable
+com.threeai.zoumadi.worker.ZoumadiWorker public com.threeai.zoumadi.worker.ZoumadiWorker serve(java.lang.String, com.threeai.zoumadi.worker.JobHandler) throws java.lang.Exception
+com.threeai.zoumadi.worker.ZoumadiWorker public com.threeai.zoumadi.worker.ZoumadiWorker serve(java.lang.String, java.time.Duration, int, com.threeai.zoumadi.worker.JobHandler) throws java.lang.Exception
+com.threeai.zoumadi.worker.ZoumadiWorker public static com.threeai.zoumadi.worker.ZoumadiWorker connect(io.nats.client.Options$Builder, java.lang.String) throws java.lang.Exception
+com.threeai.zoumadi.worker.ZoumadiWorker public static final java.time.Duration WORK_BOUND
+com.threeai.zoumadi.worker.ZoumadiWorker public void close() throws java.lang.InterruptedException
