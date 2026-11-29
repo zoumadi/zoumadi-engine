@@ -5,9 +5,9 @@ This product includes software developed at 3eAI Labs Ltd (https://3eai-labs.com
 
 The engine program, every file of this repository outside the directories listed below
 except LICENSE, LICENSE-AGPL-3.0, CODE_OF_CONDUCT.md and the texts of third parties, is
-licensed under the Business Source License 1.1 — see the LICENSE file. Anyone may run it in
-production for their own use; offering it to third parties as a hosted or managed workflow
-service needs a commercial licence from 3eAI Labs Ltd. Four years after each version is
+licensed under the Business Source License 1.1 — see the LICENSE file. Anyone may use it
+other than in production, such as for development, testing and evaluation; every production
+use needs a commercial licence from 3eAI Labs Ltd. Four years after each version is
 published, that version is licensed under the GNU Affero General Public License v3.0 only,
 whose text is in LICENSE-AGPL-3.0.
 

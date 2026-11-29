@@ -12,10 +12,7 @@ Licensed Work:        Zoumadi Engine, each version as released. The Licensed Wor
                       deploy/image/NOTICE-cibseven, deploy/image/THIRD-PARTY.txt).
                       The Licensed Work is (c) 2026 3eAI Labs Ltd.
 
-Additional Use Grant: You may make production use of the Licensed Work, provided your
-                      use does not include offering the Licensed Work, or a derivative
-                      work of it, to third parties as a hosted or managed service through
-                      which they run their own workflows.
+Additional Use Grant: None
 
 Change Date:          Four years from the date the version of the Licensed Work is
                       published.
@@ -23,8 +20,8 @@ Change Date:          Four years from the date the version of the Licensed Work 
 Change License:       GNU Affero General Public License v3.0 only (AGPL-3.0-only), whose
                       text is in LICENSE-AGPL-3.0.
 
-For a commercial licence, and for use beyond the Additional Use Grant, contact
-3eAI Labs Ltd (https://3eai-labs.com/).
+Production use of the Licensed Work needs a commercial licence from 3eAI Labs Ltd;
+for one, contact 3eAI Labs Ltd (https://3eai-labs.com/).
 
 Notice
 

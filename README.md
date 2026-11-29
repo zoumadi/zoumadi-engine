@@ -7,7 +7,7 @@ callers and operators are programs of their own that send commands through the b
 libraries. The engine reads Camunda 7 BPMN with the CIBSeven model library and runs it unmodified, within the subset
 it supports.
 
-This is a pre-release, 0.1.0. The engine runs workflows of external service tasks (`camunda:type="external"` with a
+This is a pre-release, 0.2.0. The engine runs workflows of external service tasks (`camunda:type="external"` with a
 `camunda:topic`) and call activities, in a line from the start event to the end event; a workflow file with anything
 else is refused when it is loaded, naming the element and what to change. No Maven artifact or container image is
 published: build them from this repository.
@@ -47,7 +47,7 @@ in the same commit. Applications build and install the libraries locally (`mvn i
 The image is one NATS server and the engine program beside it, which start and stop together:
 
 ```sh
-make package image IMAGE=zoumadi:0.1.0
+make package image IMAGE=zoumadi:0.2.0
 ```
 
 Built from a fresh clone of a commit, on Docker's containerd image store and with Maven run by the same JDK release,
@@ -76,8 +76,8 @@ vulnerabilities privately, as [SECURITY.md](SECURITY.md) says.
 ## Licence
 
 - The engine program, every file outside the directories below but the licence texts, the code of conduct and the
-  third parties' texts: the [Business Source License 1.1](LICENSE). You may run it in production for your own use;
-  offering it to others as a hosted or managed workflow service needs a commercial licence from 3eAI Labs Ltd. Four
+  third parties' texts: the [Business Source License 1.1](LICENSE). You may use it other than in production, such as
+  for development, testing and evaluation; every production use needs a commercial licence from 3eAI Labs Ltd. Four
   years after each version is published, that version is licensed under the
   [GNU Affero General Public License v3.0 only](LICENSE-AGPL-3.0).
 - The client and worker libraries (`client/`, `worker/`), the build they share (`reactor/`), the wire contract

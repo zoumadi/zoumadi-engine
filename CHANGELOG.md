@@ -5,6 +5,25 @@ release may change what an earlier one did.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
+A change of licence; the engine, the libraries and the wire contract are 0.1.0's.
+
+- Licences: the engine under the Business Source License 1.1 with no Additional Use Grant: you may use it other than
+  in production, such as for development, testing and evaluation; every production use needs a commercial licence
+  from 3eAI Labs Ltd; each version is AGPL-3.0-only four years after it is published. The libraries, the wire
+  contract and the API signatures under Apache-2.0, as in 0.1.0.
+- No other change from 0.1.0. An update from 0.1.0 starts on an emptied broker, as before 1.0.0 every update does;
+  0.1.0's known limits, its NATS release (2.15.3) and its Java version (21) hold for 0.2.0.
+- The image: built by `make package image`. Given the `COMMIT` and `SOURCE_DATE_EPOCH` this entry names, a clone of
+  this release builds the release's image, named by the digest this entry gives, until Alpine publishes a fix of a
+  package the image takes: `COMMIT=8ac45689`, `SOURCE_DATE_EPOCH=1795477247`,
+  `sha256:06b3fc80452155f8e97f828da222e2381a964fa0a7b5c30cbf4448c15d0a8f3d`.
+
+Where a workflow behaves differently from Camunda 7, and what this release does not yet run, are listed in the
+architecture overview: [where it differs from Camunda 7](docs/ARCHITECTURE_OVERVIEW.md#where-it-differs-from-camunda-7)
+and [not yet in this release](docs/ARCHITECTURE_OVERVIEW.md#not-yet-in-this-release).
+
 ## [0.1.0] - 2026-11-21
 
 The first public release.
