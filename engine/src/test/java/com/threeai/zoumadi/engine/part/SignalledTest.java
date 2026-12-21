@@ -3,6 +3,8 @@
 
 package com.threeai.zoumadi.engine.part;
 
+import java.util.List;
+import com.threeai.zoumadi.engine.workflow.Step;
 import com.threeai.zoumadi.engine.signals.Signals;
 import com.threeai.zoumadi.engine.start.BrokerCodes;
 import org.junit.jupiter.api.Test;
@@ -39,22 +41,9 @@ class SignalledTest {
     private static final String REFERENCE = "\"instance\":\"1-7-1\",\"step\":\"Check\",\"job\":\"1-7-1-20\"";
     private static final String TYPE = "check.credit";
     /** Check, then Ship, a service task of type ship, then the end. */
-    private static final Steps STEPS = new Steps() {
-        @Override
-        public int tries(String workflow, long version, String step) {
-            return 3;
-        }
-
-        @Override
-        public Next next(String workflow, long version, String step) {
-            return step.equals("Check") ? new Next("Ship", Next.What.TASK, "ship", 2) : new Next("End", Next.What.END, null, 0);
-        }
-
-        @Override
-        public Duration wait(String workflow, long version, String step) {
-            return Duration.ofSeconds(10);
-        }
-    };
+    private static final Version ORDERS = Loaded.version("orders", 2, Step.task("Check", TYPE, 3, Duration.ofSeconds(10)),
+            Step.task("Ship", "ship", 2, Duration.ofSeconds(10)), Step.end("End"));
+    private static final Steps STEPS = (workflow, version) -> ORDERS;
     private static final Pattern SAMPLE = Pattern.compile("^(\\w+)(?:\\{(.*)})? (\\S+)$");
     private static final Pattern LABEL = Pattern.compile("(\\w+)=\"((?:[^\"\\\\]|\\\\.)*)\"");
 
@@ -89,6 +78,19 @@ class SignalledTest {
             counted.after(keeper("bound-passed", job("IN_PROCESSING", 1, 3)),
                     decided("bound-passed", "carried out"),
                     sample("zoumadi_job_bounds_passed_total", "job_type", TYPE, "bound", "work bound"));
+            // A job issued Incident is counted by its code, and as no job issued; a gateway's incident by its code.
+            for (String at : new String[] {"Ship", "Gate"}) {
+                Version expressions = Loaded.version("orders", 2,
+                        Step.task("Check", TYPE, 3, Duration.ofSeconds(10)).to(at),
+                        Step.task("Ship", "ship", 2, Duration.ofSeconds(10)).with(List.of(new Step.Parameter("i", "${!x}")),
+                                List.of()).to("End"),
+                        Step.gateway("Gate", List.of(Walk.path("p", "End", "${x}")), null), Step.end("End"));
+                String subject = "cmd.1.done.worker-1." + TYPE;
+                counted.after(new Command(subject, Decide.of(1, AT, subject, report(1, "").getBytes(StandardCharsets.UTF_8),
+                        HEAD, LIMITS, found(job("IN_PROCESSING", 1, 3)), (workflow, version) -> expressions)),
+                        decided("done", "carried out"), report("done"), sample("zoumadi_incidents_total", "code",
+                                at.equals("Ship") ? "BUS_PARAMETER_NO_VALUE" : "BUS_CONDITION_NO_VALUE"));
+            }
             // A refused command counts its result's class, and nothing its job would have counted.
             counted.after(worker("take", "{" + REFERENCE + "}", job("DONE", 1, 3)), decided("take", "BUS"));
             // A decision the broker refused for good because of a record: its instance is Faulted.
@@ -207,7 +209,7 @@ class SignalledTest {
     }
 
     private static String job(String state, int tryNumber, int triesLeft) {
-        return "{\"kind\":\"job\",\"id\":\"1-7-1-20\",\"instance\":\"1-7-1\",\"step\":\"Check\",\"type\":\"" + TYPE + "\","
+        return "{\"kind\":\"job\",\"id\":\"1-7-1-20\",\"instance\":\"1-7-1\",\"workflow\":\"orders\",\"version\":2,\"step\":\"Check\",\"type\":\"" + TYPE + "\","
                 + "\"try\":" + tryNumber + ",\"triesLeft\":" + triesLeft + ",\"state\":\"" + state + "\",\"revision\":30,"
                 + "\"data\":{\"amount\":{\"type\":\"Long\",\"value\":42}}"
                 + (state.equals("RETRY_WAITING") ? ",\"wait\":\"PT10S\"" : "") + "}";

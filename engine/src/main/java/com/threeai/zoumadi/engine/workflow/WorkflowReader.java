@@ -3,6 +3,8 @@
 
 package com.threeai.zoumadi.engine.workflow;
 
+import com.threeai.zoumadi.engine.expression.Expression;
+import com.threeai.zoumadi.engine.expression.Parameter;
 import org.cibseven.bpm.model.bpmn.Bpmn;
 import org.w3c.dom.Attr;
 import org.w3c.dom.Document;
@@ -20,13 +22,17 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -35,8 +41,9 @@ import java.util.regex.Pattern;
  * with CIBSeven's model library and gives the file's workflow in its form, or the first check the file
  * fails, in the load's order: over the file's elements in the order they stand in it, each element's checks in the order
  * of the codes {@code VAL_UNSAFE_PROCESS_ID}, {@code VAL_BPMN_PARSE_FAILED}, {@code VAL_BPMN_DIALECT_VIOLATION},
- * {@code VAL_TOPIC_RESERVED}, {@code VAL_TOPIC_INVALID_GRAMMAR}; then the line its steps stand in. It reads only the
- * file it is given: never the broker, and never another file.
+ * {@code VAL_EXPRESSION_UNSUPPORTED}, {@code VAL_TOPIC_RESERVED}, {@code VAL_TOPIC_INVALID_GRAMMAR}; then the paths
+ * its steps stand on, and last the loops of gateways only. It reads only the file it is given: never the broker, and
+ * never another file.
  */
 public final class WorkflowReader {
 
@@ -55,6 +62,7 @@ public final class WorkflowReader {
     static final String UNSAFE = "VAL_UNSAFE_PROCESS_ID";
     static final String PARSE = "VAL_BPMN_PARSE_FAILED";
     static final String DIALECT = "VAL_BPMN_DIALECT_VIOLATION";
+    static final String EXPRESSION = "VAL_EXPRESSION_UNSUPPORTED";
     static final String RESERVED = "VAL_TOPIC_RESERVED";
     static final String GRAMMAR = "VAL_TOPIC_INVALID_GRAMMAR";
 
@@ -66,6 +74,7 @@ public final class WorkflowReader {
     private static final String BPMNDI = "http://www.omg.org/spec/BPMN/20100524/DI";
     private static final String CAMUNDA = "http://camunda.org/schema/1.0/bpmn";
     private static final String MODELER = "http://camunda.org/schema/modeler/1.0";
+    private static final String XSI = XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI;
 
     /** A workflow's name: segments of letters, digits and {@code - _ / =} joined by single dots, at most {@link #NAME} characters. */
     private static final Pattern WORKFLOW = Pattern.compile("[A-Za-z0-9_/=-]+(\\.[A-Za-z0-9_/=-]+)*");
@@ -90,6 +99,9 @@ public final class WorkflowReader {
             + "joined by single dots";
     private static final String TYPE_RULE = "1 to 256 characters with no whitespace, control character, *, > or "
             + "character outside the Basic Multilingual Plane, in segments joined by single dots, none empty";
+
+    private static final String ITEM_RULE = "at least one character and no control character or character outside the "
+            + "Basic Multilingual Plane";
 
     private WorkflowReader() {
     }
@@ -238,11 +250,18 @@ public final class WorkflowReader {
         private String workflow;
         private Element process;
         private String start;
-        private String end;
+        private final Set<String> ends = new HashSet<>();
+        /** The default path each gateway names, when it names one. */
+        private final Map<String, String> defaults = new HashMap<>();
+        /** The text of each path's condition, by the path's element, when it has one. */
+        private final Map<Element, String> conditions = new HashMap<>();
+        /** The step each path of the process leaves, by the path's id, once a gateway's default asks. */
+        private Map<String, String> leaving;
         private final Map<String, Element> steps = new LinkedHashMap<>();
         private final List<Element> flows = new ArrayList<>();
         private final Map<String, Step> formed = new HashMap<>();
         private final Map<String, Element> cycles = new HashMap<>();
+        private final Map<String, Element> mappings = new HashMap<>();
         private final Map<String, List<Step.Copy>> ins = new HashMap<>();
         private final Map<String, List<Step.Copy>> outs = new HashMap<>();
 
@@ -267,7 +286,7 @@ public final class WorkflowReader {
                 throw new Refusal(null, DIALECT, inFile(place) + " holds no process; a workflow file holds one "
                         + "executable process");
             }
-            return new Workflow(workflow, form(line()));
+            return new Workflow(workflow, form(paths()));
         }
 
         private void process(Element element) throws Refusal {
@@ -288,7 +307,7 @@ public final class WorkflowReader {
             for (Element child : children(element)) {
                 if (is(child, BPMN, "documentation")) continue;
                 if (is(child, BPMN, "startEvent") || is(child, BPMN, "endEvent") || is(child, BPMN, "serviceTask")
-                        || is(child, BPMN, "callActivity")) {
+                        || is(child, BPMN, "callActivity") || is(child, BPMN, "exclusiveGateway")) {
                     step(child);
                 } else if (is(child, BPMN, "sequenceFlow")) {
                     flow(child);
@@ -307,8 +326,11 @@ public final class WorkflowReader {
                 throw new Refusal(workflow, UNSAFE, called(id, workflow, place));
             }
             String where = named(element) + of();
-            attributes(element, kind.equals("callActivity") ? Set.of("id", "name", "calledElement") : Set.of("id", "name"),
-                    switch (kind) {
+            attributes(element, switch (kind) {
+                        case "callActivity" -> Set.of("id", "name", "calledElement");
+                        case "exclusiveGateway" -> Set.of("id", "name", "default");
+                        default -> Set.of("id", "name");
+                    }, switch (kind) {
                         case "serviceTask" -> Set.of("asyncBefore", "asyncAfter", "type", "topic");
                         case "callActivity" -> Set.of("asyncBefore", "asyncAfter", "calledElementBinding",
                                 "calledElementVersion");
@@ -321,10 +343,7 @@ public final class WorkflowReader {
                 }
                 start = id;
             }
-            if (kind.equals("endEvent")) {
-                if (end != null) throw new Refusal(workflow, DIALECT, "The " + where + " is a second end event; keep one");
-                end = id;
-            }
+            if (kind.equals("endEvent")) ends.add(id);
             for (Element child : children(element)) {
                 if (is(child, BPMN, "documentation") || is(child, BPMN, "incoming") || is(child, BPMN, "outgoing")) {
                     continue;
@@ -338,9 +357,26 @@ public final class WorkflowReader {
             steps.put(id, element);
             if (kind.equals("serviceTask")) task(element, where);
             if (kind.equals("callActivity")) call(element, where);
+            if (kind.equals("exclusiveGateway") && element.hasAttribute("default")) standard(element, where);
         }
 
-        /** A task's retry cycle, and a call's data copied by name; nothing else. */
+        /** A gateway's default: one of the paths that leave it, wherever in the process the file holds that path. */
+        private void standard(Element gateway, String where) throws Refusal {
+            String named = gateway.getAttribute("default");
+            if (leaving == null) {
+                leaving = new HashMap<>();
+                for (Element child : children(process)) {
+                    if (is(child, BPMN, "sequenceFlow")) leaving.put(child.getAttribute("id"), child.getAttribute("sourceRef"));
+                }
+            }
+            if (!gateway.getAttribute("id").equals(leaving.get(named))) {
+                throw new Refusal(workflow, DIALECT, "The " + where + " names a default path that does not leave it; name "
+                        + "one of its own paths in default, or remove it");
+            }
+            defaults.put(gateway.getAttribute("id"), named);
+        }
+
+        /** A task's retry cycle and its parameters, and a call's data copied by name; nothing else. */
         private void extensions(Element extensions, Element step) throws Refusal {
             attributes(extensions, Set.of("id"), Set.of(), "the extensionElements of " + named(step));
             boolean task = step.getLocalName().equals("serviceTask");
@@ -351,11 +387,57 @@ public final class WorkflowReader {
                         throw new Refusal(workflow, DIALECT, "The " + named(step) + of() + " has a second retry cycle; "
                                 + "keep one");
                     }
+                } else if (task && is(child, CAMUNDA, "inputOutput")) {
+                    mapping(child, step);
                 } else if (!task && (is(child, CAMUNDA, "in") || is(child, CAMUNDA, "out"))) {
                     copy(child, step);
                 } else {
                     throw outside(child, step);
                 }
+            }
+        }
+
+        /** A task's parameters, each with its name; what their bodies hold is read after the task's own checks. */
+        private void mapping(Element mapping, Element task) throws Refusal {
+            attributes(mapping, Set.of(), Set.of(), named(mapping) + " of " + named(task));
+            if (mappings.put(task.getAttribute("id"), mapping) != null) {
+                throw new Refusal(workflow, DIALECT, "The " + named(task) + of() + " has a second camunda:inputOutput; "
+                        + "keep its parameters in one");
+            }
+            for (Element child : children(mapping)) {
+                if (!is(child, CAMUNDA, "inputParameter") && !is(child, CAMUNDA, "outputParameter")) {
+                    throw outside(child, task);
+                }
+                attributes(child, Set.of("name"), Set.of(), named(child) + " of " + named(task));
+                if (!ITEM.matcher(child.getAttribute("name")).matches()) {
+                    throw new Refusal(workflow, DIALECT, "A " + named(child) + " of " + named(task) + of() + " has no name "
+                            + "or one that breaks the data name rule; name it with " + ITEM_RULE);
+                }
+                for (Element inside : children(child)) {
+                    if (!is(inside, CAMUNDA, "list") && !is(inside, CAMUNDA, "map") && !is(inside, CAMUNDA, "script")) {
+                        throw outside(inside, task);
+                    }
+                }
+            }
+        }
+
+        /** A task's inputs or its outputs, in the order of the file, each body one the product reads. */
+        private void parameters(Element task, List<Step.Parameter> inputs, List<Step.Parameter> outputs) throws Refusal {
+            Element mapping = mappings.get(task.getAttribute("id"));
+            if (mapping == null) return;
+            for (Element parameter : children(mapping)) {
+                String name = parameter.getAttribute("name");
+                String where = named(parameter) + " " + name + " of " + named(task) + of();
+                for (Element inside : children(parameter)) {
+                    throw new Refusal(workflow, EXPRESSION, "The " + where + " is a " + named(inside) + "; write a constant "
+                            + "text, nothing, or one whole ${...}");
+                }
+                String body = parameter.getTextContent().trim();
+                if (Parameter.read(body) instanceof Expression.Refused refused) {
+                    throw new Refusal(workflow, EXPRESSION, "The " + where + " holds " + refused.holds() + "; "
+                            + refused.change());
+                }
+                (parameter.getLocalName().equals("inputParameter") ? inputs : outputs).add(new Step.Parameter(name, body));
             }
         }
 
@@ -376,8 +458,7 @@ public final class WorkflowReader {
             }
             if (!ITEM.matcher(copy.getAttribute("target")).matches()) {
                 throw new Refusal(workflow, DIALECT, "The " + where + " has a target that breaks the data name rule; "
-                        + "name it with at least one character and no control character or character outside the "
-                        + "Basic Multilingual Plane");
+                        + "name it with " + ITEM_RULE);
             }
             (copy.getLocalName().equals("in") ? ins : outs).computeIfAbsent(call.getAttribute("id"), id -> new ArrayList<>())
                     .add(new Step.Copy(copy.getAttribute("source"), copy.getAttribute("target")));
@@ -411,6 +492,9 @@ public final class WorkflowReader {
                 tries = Integer.parseInt(m.group(1));
                 wait = written;
             }
+            List<Step.Parameter> inputs = new ArrayList<>();
+            List<Step.Parameter> outputs = new ArrayList<>();
+            parameters(element, inputs, outputs);
             if (type.startsWith("_")) {
                 throw new Refusal(workflow, RESERVED, "The job type '" + type + "' of " + where + " begins with _, "
                         + "which the product keeps for itself; rename it");
@@ -419,7 +503,7 @@ public final class WorkflowReader {
                 throw new Refusal(workflow, GRAMMAR, "The job type '" + type + "' of " + where + " breaks the job type "
                         + "rule; name it with " + TYPE_RULE);
             }
-            formed.put(id, Step.task(id, type, tries, wait));
+            formed.put(id, Step.task(id, type, tries, wait).with(inputs, outputs));
         }
 
         /** A call: the workflow it starts, and which of its versions. */
@@ -459,87 +543,200 @@ public final class WorkflowReader {
                     ins.getOrDefault(id, List.of()), outs.getOrDefault(id, List.of())));
         }
 
-        /** A sequence flow: two steps' ids and no condition. */
+        /** A sequence flow: two steps' ids, and a condition when it has one, of a form the product reads. */
         private void flow(Element element) throws Refusal {
             attributes(element, Set.of("id", "name", "sourceRef", "targetRef"), Set.of(), named(element));
+            Element condition = null;
             for (Element child : children(element)) {
                 if (is(child, BPMN, "documentation")) continue;
-                if (is(child, BPMN, "conditionExpression")) {
-                    throw new Refusal(workflow, DIALECT, "The " + named(element) + of() + " has a condition; remove "
-                            + "it, so that each step follows the one before it unconditioned");
-                }
-                throw outside(child, element);
+                if (!is(child, BPMN, "conditionExpression")) throw outside(child, element);
+                condition = child;
             }
+            if (condition != null) conditions.put(element, condition(condition, element));
             flows.add(element);
         }
 
+        /** A path's condition: one whole expression the product reads, without the space around it. */
+        private String condition(Element condition, Element flow) throws Refusal {
+            String where = "The condition of " + named(flow) + of();
+            attributes(condition, Set.of("id", "language"), Set.of("resource"), "the condition of " + named(flow));
+            for (Element child : children(condition)) throw outside(child, flow);
+            String type = condition.getAttributeNS(XSI, "type");
+            if (!type.isEmpty() && !type.substring(type.indexOf(':') + 1).equals("tFormalExpression")) {
+                throw new Refusal(workflow, DIALECT, where + " is of a type the product does not read; make it a "
+                        + "tFormalExpression");
+            }
+            if (condition.hasAttribute("language") || condition.hasAttributeNS(CAMUNDA, "resource")) {
+                throw new Refusal(workflow, EXPRESSION, where + " is a script; write it as one whole ${...}");
+            }
+            String text = condition.getTextContent().trim();
+            if (Expression.condition(text) instanceof Expression.Refused refused) {
+                throw new Refusal(workflow, EXPRESSION, where + " holds " + refused.holds() + "; " + refused.change());
+            }
+            return text;
+        }
+
         /**
-         * The steps after the start event in the order of their line: every step has one next step, but the end event,
-         * which has none, and every step stands on the line.
+         * The paths out of each step, in the order of the file. Each joins two steps; a task, a call and the start event
+         * have one, with no condition; of a gateway with more than one, each has a condition but its default; an end
+         * event has none. Every step stands on a path from the start event to an end event, and no loop is of gateways
+         * only.
          */
-        private List<String> line() throws Refusal {
+        private Map<String, List<Element>> paths() throws Refusal {
             if (start == null) {
                 throw new Refusal(workflow, DIALECT, "The process " + workflow + " has no start event; add one, with "
                         + "no trigger");
             }
-            if (end == null) {
+            if (ends.isEmpty()) {
                 throw new Refusal(workflow, DIALECT, "The process " + workflow + " has no end event; add one, with no "
                         + "trigger");
             }
-            Map<String, String> next = new HashMap<>();
-            Set<String> reached = new HashSet<>();
+            Map<String, Integer> leaving = new HashMap<>();
+            for (Element flow : flows) leaving.merge(flow.getAttribute("sourceRef"), 1, Integer::sum);
+            Map<String, List<Element>> out = new HashMap<>();
+            Map<String, List<String>> from = new HashMap<>();
             for (Element flow : flows) {
-                String from = flow.getAttribute("sourceRef");
-                String to = flow.getAttribute("targetRef");
-                String where = "The " + named(flow) + of();
-                if (!steps.containsKey(from) || !steps.containsKey(to)) {
-                    throw new Refusal(workflow, DIALECT, where + " does not join two steps; join a step to the next "
-                            + "one with it, or remove it");
-                }
-                if (from.equals(end)) {
-                    throw new Refusal(workflow, DIALECT, where + " leaves the end event " + end + "; remove it, the "
-                            + "end event is the last step");
-                }
-                if (to.equals(start)) {
-                    throw new Refusal(workflow, DIALECT, where + " leads into the start event " + start + "; remove "
-                            + "it, the start event is the first step");
-                }
-                if (next.containsKey(from)) {
-                    throw new Refusal(workflow, DIALECT, where + " gives step " + from + " a second next step; remove "
-                            + "it, so that every step has one next step");
-                }
-                if (!reached.add(to)) {
-                    throw new Refusal(workflow, DIALECT, where + " gives step " + to + " a second step before it; "
-                            + "remove it, so that every step follows one step");
-                }
-                next.put(from, to);
+                String source = flow.getAttribute("sourceRef");
+                String target = flow.getAttribute("targetRef");
+                path(flow, source, target, leaving.get(source), out.containsKey(source));
+                out.computeIfAbsent(source, id -> new ArrayList<>()).add(flow);
+                from.computeIfAbsent(target, id -> new ArrayList<>()).add(source);
             }
-            // No flow leads into the start event and none into a step twice, so the walk from it reaches no step again.
-            List<String> line = new ArrayList<>();
-            Set<String> on = new HashSet<>(Set.of(start));
-            for (String at = start; !at.equals(end); ) {
-                String to = next.get(at);
-                if (to == null) {
-                    throw new Refusal(workflow, DIALECT, "The " + named(steps.get(at)) + of() + " has no next step; "
-                            + "join it to the step after it, or to the end event");
+            Set<String> reached = reached(Set.of(start), id -> targets(out, id));
+            Set<String> ending = reached(ends, id -> from.getOrDefault(id, List.of()));
+            for (Map.Entry<String, Element> step : steps.entrySet()) {
+                String where = "The " + named(step.getValue()) + of();
+                if (!ends.contains(step.getKey()) && !out.containsKey(step.getKey())) {
+                    throw new Refusal(workflow, DIALECT, where + " has no next step; join it to the step after it, or to "
+                            + "an end event");
                 }
-                on.add(to);
-                line.add(to);
-                at = to;
             }
             for (Map.Entry<String, Element> step : steps.entrySet()) {
-                if (!on.contains(step.getKey())) {
-                    throw new Refusal(workflow, DIALECT, "The " + named(step.getValue()) + of() + " is not on the line "
-                            + "from the start event to the end event; join it into the line, or remove it");
+                // The start event itself is left out: when it leads to no end event, neither does the step after it.
+                if (step.getKey().equals(start)) continue;
+                String where = "The " + named(step.getValue()) + of();
+                if (!reached.contains(step.getKey()) || !ending.contains(step.getKey())) {
+                    throw new Refusal(workflow, DIALECT, where + " is not on a path from the start event to an end event; "
+                            + "join it into one, or remove it");
                 }
             }
-            return line;
+            loop(out);
+            return out;
         }
 
-        private List<Step> form(List<String> line) {
-            List<Step> form = new ArrayList<>();
-            for (String id : line) form.add(id.equals(end) ? Step.end(id) : formed.get(id));
+        /** One path's checks, by the step it leaves, which {@code leaving} paths leave, one before it when {@code more}. */
+        private void path(Element flow, String source, String target, int leaving, boolean more) throws Refusal {
+            String where = "The " + named(flow) + of();
+            if (!steps.containsKey(source) || !steps.containsKey(target)) {
+                throw new Refusal(workflow, DIALECT, where + " does not join two steps; join a step to the next "
+                        + "one with it, or remove it");
+            }
+            if (ends.contains(source)) {
+                throw new Refusal(workflow, DIALECT, where + " leaves the end event " + source + "; remove it, an "
+                        + "end event is the last step of its path");
+            }
+            if (target.equals(start)) {
+                throw new Refusal(workflow, DIALECT, where + " leads into the start event " + start + "; remove "
+                        + "it, the start event is the first step");
+            }
+            boolean conditioned = conditions.containsKey(flow);
+            if (!is(steps.get(source), BPMN, "exclusiveGateway")) {
+                if (conditioned) {
+                    throw new Refusal(workflow, DIALECT, where + " has a condition and does not leave an exclusive gateway; "
+                            + "remove the condition, or choose the path at an exclusive gateway");
+                }
+                if (more) {
+                    throw new Refusal(workflow, DIALECT, where + " gives step " + source + " a second next step; remove "
+                            + "it, or choose between the two at an exclusive gateway");
+                }
+            } else if (!flow.hasAttribute("id")) {
+                throw new Refusal(workflow, DIALECT, "A path of " + named(steps.get(source)) + of() + " has no id; give it one");
+            } else if (leaving > 1 && !conditioned && !flow.getAttribute("id").equals(defaults.get(source))) {
+                throw new Refusal(workflow, DIALECT, where + " has no condition and is not the default path of "
+                        + named(steps.get(source)) + "; give it a condition, or name it in the gateway's default");
+            }
+        }
+
+        private static List<String> targets(Map<String, List<Element>> out, String id) {
+            List<String> targets = new ArrayList<>();
+            for (Element flow : out.getOrDefault(id, List.of())) targets.add(flow.getAttribute("targetRef"));
+            return targets;
+        }
+
+        /** Every step reached from {@code first}, themselves among them, going on from each by {@code next}. */
+        private static Set<String> reached(Set<String> first, Function<String, List<String>> next) {
+            Set<String> reached = new HashSet<>(first);
+            Deque<String> open = new ArrayDeque<>(first);
+            while (!open.isEmpty()) {
+                for (String to : next.apply(open.pop())) {
+                    if (reached.add(to)) open.push(to);
+                }
+            }
+            return reached;
+        }
+
+        /**
+         * Refuses a loop of gateways only: an instance that enters it would never leave. The walk goes from gateway to
+         * gateway and keeps the way it came, so that each is gone through once; a path back to a gateway on that way is
+         * a loop, named by the first of its gateways in the file.
+         */
+        private void loop(Map<String, List<Element>> out) throws Refusal {
+            Set<String> done = new HashSet<>();
+            for (Map.Entry<String, Element> step : steps.entrySet()) {
+                if (!is(step.getValue(), BPMN, "exclusiveGateway") || !done.add(step.getKey())) continue;
+                Map<String, Iterator<String>> way = new LinkedHashMap<>();
+                Deque<String> stack = new ArrayDeque<>();
+                stack.push(step.getKey());
+                way.put(step.getKey(), targets(out, step.getKey()).iterator());
+                while (!stack.isEmpty()) {
+                    Iterator<String> left = way.get(stack.peek());
+                    if (!left.hasNext()) {
+                        way.remove(stack.pop());
+                        continue;
+                    }
+                    String to = left.next();
+                    if (way.containsKey(to)) throw looped(to, way.keySet());
+                    if (is(steps.get(to), BPMN, "exclusiveGateway") && done.add(to)) {
+                        stack.push(to);
+                        way.put(to, targets(out, to).iterator());
+                    }
+                }
+            }
+        }
+
+        private Refusal looped(String to, Set<String> way) {
+            Set<String> loop = new HashSet<>();
+            boolean in = false;
+            for (String gateway : way) {
+                in |= gateway.equals(to);
+                if (in) loop.add(gateway);
+            }
+            String first = null;
+            for (String id : steps.keySet()) {
+                if (first == null && loop.contains(id)) first = id;
+            }
+            return new Refusal(workflow, DIALECT, "The " + named(steps.get(first)) + of() + " is in a loop of gateways only, "
+                    + "which an instance would never leave; put a service task or a call in the loop, or remove a path of it");
+        }
+
+        /** The steps: the one the start event leads to, then the others in the order of the file. */
+        private List<Step> form(Map<String, List<Element>> out) {
+            String first = targets(out, start).get(0);
+            List<Step> form = new ArrayList<>(List.of(form(first, out)));
+            for (String id : steps.keySet()) {
+                if (!id.equals(first) && !id.equals(start)) form.add(form(id, out));
+            }
             return form;
+        }
+
+        private Step form(String id, Map<String, List<Element>> out) {
+            if (ends.contains(id)) return Step.end(id);
+            if (formed.containsKey(id)) return formed.get(id).to(targets(out, id).get(0));
+            List<Step.Path> paths = new ArrayList<>();
+            for (Element flow : out.get(id)) {
+                paths.add(new Step.Path(flow.getAttribute("id"), flow.getAttribute("targetRef"), conditions.get(flow)));
+            }
+            return Step.gateway(id, paths, defaults.get(id));
         }
 
         /**
@@ -557,7 +754,8 @@ public final class WorkflowReader {
                 boolean allowed = namespace == null ? plain.contains(attribute.getLocalName())
                         : namespace.equals(XMLConstants.XMLNS_ATTRIBUTE_NS_URI)
                         || namespace.equals(CAMUNDA) && camunda.contains(attribute.getLocalName())
-                        || namespace.equals(MODELER) && is(element, BPMN, "definitions");
+                        || namespace.equals(MODELER) && is(element, BPMN, "definitions")
+                        || namespace.equals(XSI) && is(element, BPMN, "conditionExpression");
                 if (!allowed) {
                     String attributeName = CAMUNDA.equals(namespace) ? "camunda:" + attribute.getLocalName()
                             : attribute.getName();

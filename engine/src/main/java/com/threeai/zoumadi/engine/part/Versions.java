@@ -3,9 +3,6 @@
 
 package com.threeai.zoumadi.engine.part;
 
-import com.threeai.zoumadi.engine.workflow.Step;
-
-import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -34,36 +31,7 @@ public final class Versions implements Steps {
     }
 
     @Override
-    public int tries(String workflow, long version, String step) {
-        return task(workflow, version, step).tries();
-    }
-
-    @Override
-    public Duration wait(String workflow, long version, String step) {
-        return task(workflow, version, step).waitTime();
-    }
-
-    @Override
     public Version version(String workflow, long number) {
         return known.get(Version.subject(workflow, number));
-    }
-
-    @Override
-    public Next next(String workflow, long version, String step) {
-        Step after = required(workflow, version).after(step);
-        if (after == null) throw new IllegalStateException("The step has no next step in its version");
-        return new Next(after.id(), Next.What.valueOf(after.what().name()), after.type(), after.tries());
-    }
-
-    private Step task(String workflow, long version, String step) {
-        Step at = required(workflow, version).at(step);
-        if (at == null || at.what() != Step.What.TASK) throw new IllegalStateException("The step is no task of its version");
-        return at;
-    }
-
-    private Version required(String workflow, long number) {
-        Version version = known.get(Version.subject(workflow, number));
-        if (version == null) throw new IllegalStateException("The workflow version is not known");
-        return version;
     }
 }

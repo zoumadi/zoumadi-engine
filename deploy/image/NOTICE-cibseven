@@ -1,3 +1,14 @@
 This image carries CIBSeven's BPMN model library (cibseven-bpmn-model and cibseven-xml-model, release 2.2.0), unchanged,
 under /opt/zoumadi/lib; the engine's workflow reader reads workflow files with it. The library is licensed under the
 Apache License, Version 2.0, whose text is in LICENSE beside this file. Source: https://github.com/cibseven/cibseven
+
+It also carries CIBSeven's expression parser (cibseven-juel, release 2.2.0), unchanged, under /opt/zoumadi/lib; the engine
+reads the conditions and the parameters of a workflow with it. The parser is licensed under the Apache License, Version
+2.0, too. Its jar holds the Jakarta Expression Language API, release 4.0.0, of the Eclipse Foundation's Jakarta Expression
+Language project, which is offered under the Eclipse Public License, Version 2.0, or the GNU General Public License,
+Version 2, with the Classpath Exception (EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0). The texts are in
+/usr/share/licenses/third-party/licenses/ (EPL-2.0.txt, GPL-2.0-with-classpath-exception.txt), and the project's own notice in
+/usr/share/licenses/third-party/cibseven-juel-2.2.0/META-INF/NOTICE.md.
+Source of the parser: https://repo1.maven.org/maven2/org/cibseven/bpm/juel/cibseven-juel/2.2.0/cibseven-juel-2.2.0-sources.jar
+Source of the API: https://repo1.maven.org/maven2/jakarta/el/jakarta.el-api/4.0.0/jakarta.el-api-4.0.0-sources.jar and
+https://github.com/eclipse-ee4j/el-ri

@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The three answers a sender gets on NATS 2.15.3: accepted,
+ * The three answers a sender gets on NATS 2.15.4: accepted,
  * with its position; not accepted, with the code that names why — a full room, the broker's permissions, no room for
  * the command's part; and not known, when the answer is lost.
  */
@@ -53,7 +53,7 @@ class ThreeAnswersTest {
 
     @BeforeAll
     static void up() throws Exception {
-        nats = new GenericContainer<>(DockerImageName.parse("nats:2.15.3-alpine"))
+        nats = new GenericContainer<>(DockerImageName.parse("nats:2.15.4-alpine"))
                 .withCopyToContainer(Transferable.of(CONFIG), "/etc/nats/nats.conf").withCommand("-c", "/etc/nats/nats.conf")
                 .withExposedPorts(4222).waitingFor(Wait.forLogMessage(".*Server is ready.*", 1));
         nats.start();

@@ -3,6 +3,7 @@
 
 package com.threeai.zoumadi.engine.part;
 
+import com.threeai.zoumadi.engine.workflow.Step;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -42,27 +43,14 @@ class RecordFormsTest {
         String instance = "{\"kind\":\"instance\",\"id\":\"3-17-1\",\"workflow\":\"orders.approval\",\"version\":2,"
                 + "\"step\":\"Check\",\"state\":\"ACTIVE\",\"revision\":20,\"data\":" + DATA + ",\"incident\":{\"code\":"
                 + "\"BUS_RETRIES_EXHAUSTED\",\"reason\":\"The failure spent the last try of step Check\",\"job\":\"3-17-1-20\"}}";
-        String job = "{\"kind\":\"job\",\"id\":\"3-17-1-20\",\"instance\":\"3-17-1\",\"step\":\"Check\",\"type\":\"check\","
+        String job = "{\"kind\":\"job\",\"id\":\"3-17-1-20\",\"instance\":\"3-17-1\",\"workflow\":\"orders.approval\",\"version\":2,\"step\":\"Check\",\"type\":\"check\","
                 + "\"try\":3,\"triesLeft\":0,\"state\":\"INCIDENT\",\"revision\":30,\"data\":" + DATA + ",\"incident\":"
                 + "{\"code\":\"BUS_RETRIES_EXHAUSTED\",\"reason\":\"r\",\"failureText\":\"t\"}}";
         Found found = new Found(new Found.Read("rec.3.inst.3-17-1.orders.approval", bytes(instance)),
                 new Found.Read("rec.3.job.3-17-1.3-17-1-20.check", bytes(job)));
-        Steps three = new Steps() {
-            @Override
-            public int tries(String workflow, long version, String step) {
-                return 3;
-            }
-
-            @Override
-            public Next next(String workflow, long version, String step) {
-                return new Next("End", Next.What.END, null, 0);
-            }
-
-            @Override
-            public java.time.Duration wait(String workflow, long version, String step) {
-                return java.time.Duration.ofSeconds(10);
-            }
-        };
+        Version orders = Loaded.version("orders.approval", 2, Step.task("Check", "check", 3,
+                java.time.Duration.ofSeconds(10)), Step.end("End"));
+        Steps three = (workflow, version) -> orders;
         for (String kind : List.of("retry", "cancel")) {
             Decision d = Decide.of(3, 41, "cmd.3." + kind + ".operator-1", bytes("{\"instance\":\"3-17-1\"}"),
                     new Head("n1", 3L, 40), LIMITS, found, three);

@@ -5,7 +5,13 @@ package com.threeai.zoumadi.engine.part;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import com.threeai.zoumadi.engine.expression.NoValue;
+import com.threeai.zoumadi.engine.expression.Result;
+import com.threeai.zoumadi.engine.expression.Value;
+import com.threeai.zoumadi.engine.expression.WorkOut;
 import com.threeai.zoumadi.engine.workflow.Step;
 import com.threeai.zoumadi.engine.workflow.Workflow;
 import com.threeai.zoumadi.engine.workflow.WorkflowReader;
@@ -14,6 +20,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -257,7 +264,7 @@ final class Decide {
             return new Refusal("VAL_CORRELATION_KEY_TOO_LONG", "The correlation key is over the correlation key limit "
                     + "of " + limits.correlationKey() + " characters");
         }
-        // 7 and 8. Every data item's name keeps the name rule, and every value is of a type the product carries.
+        // 7 and 8. Every data item's name keeps the name rule, and every value is of a type the product carries, in its form.
         Refusal unusable = items(data == null ? JSON.createObjectNode() : data);
         if (unusable != null) return unusable;
         // 9. The command is within the command limit.
@@ -286,7 +293,7 @@ final class Decide {
         JsonNode key = field(command, "correlationKey");
         JsonNode items = data == null ? JSON.createObjectNode() : data;
         // 11. The new instance's data is within the instance limit, and its record within the largest record.
-        if (bytes(items).length > limits.instance()) {
+        if (over(items, limits.instance())) {
             return made.refused("VAL_VARIABLE_MAP_TOO_LARGE", "The instance's data would be over the instance limit of "
                     + limits.instance() + " bytes");
         }
@@ -309,23 +316,10 @@ final class Decide {
     }
 
     /**
-     * The Waiting job of the task an instance moves to, its first try, with a copy of the instance's data,
-     * named by the instance and the decision's position.
-     */
-    private static void issue(Made made, String instance, String step, String type, int tries, JsonNode data) {
-        String job = instance + "-" + made.position;
-        ObjectNode issued = JSON.createObjectNode().put("kind", "job").put("id", job).put("instance", instance)
-                .put("step", step).put("type", type).put("try", 1).put("triesLeft", tries).put("state", "WAITING")
-                .put("revision", made.position);
-        issued.set("data", data.deepCopy());
-        made.write("rec." + made.part + ".job." + instance + "." + job + "." + type, bytes(issued));
-        made.issued(type);
-    }
-
-    /**
      * A refusal for the first data item whose name breaks the name rule, then for the first whose value is of a type
-     * the product does not carry; null when every item is usable. The reason names a Camunda 7 type and what to send
-     * instead, and echoes no text the command carries, so that a refusal's outcome stays small whatever it holds.
+     * the product does not carry or is not in its type's form; null when every item is usable. The reason names a
+     * Camunda 7 type and what to send instead, or the item, its name cut, and the form; it holds no value, and a
+     * refusal's outcome stays small whatever the command holds.
      */
     private static Refusal items(JsonNode items) {
         for (var names = items.fieldNames(); names.hasNext(); ) {
@@ -334,14 +328,21 @@ final class Decide {
                         + "or a character outside the Basic Multilingual Plane");
             }
         }
-        for (JsonNode item : items) {
+        for (var all = items.fields(); all.hasNext(); ) {
+            var named = all.next();
+            JsonNode item = named.getValue();
             String type = item.get("type").asText();
             if (!Forms.TYPES.contains(type)) {
                 String instead = Forms.INSTEAD.get(type);
                 return new Refusal("VAL_VARIABLE_TYPE_UNSUPPORTED", instead == null
                         ? "A data item is of a type the product does not carry; send String, Long, Double, Boolean, "
-                                + "Date, Json or Bytes"
+                                + "Date, Json, Bytes or Null"
                         : "A data item is of type " + type + ", which the product does not carry; send it as " + instead);
+            }
+            String form = Forms.unlike(type, item.get("value"));
+            if (form != null) {
+                return new Refusal("VAL_VARIABLE_TYPE_UNSUPPORTED", "The data item " + Forms.cut(named.getKey(), Forms.NAME)
+                        + " is of type " + type + ", and its value is not " + form + (type.equals("Null") ? "" : " or null"));
             }
         }
         return null;
@@ -407,7 +408,7 @@ final class Decide {
             if (step.what() == Step.What.CALL && step.binding() == Step.Binding.LOAD) {
                 Long number = numbers.get(step.workflow());
                 if (number == null) throw new IllegalStateException("The load does not carry the called workflow");
-                step = Step.call(step.id(), step.workflow(), step.binding(), number, step.in(), step.out());
+                step = step.numbered(number);
             }
             steps.add(step);
         }
@@ -514,19 +515,28 @@ final class Decide {
                 // Written again: the work bound runs from this decision.
                 case WORKING -> made.write(job.subject, bytes(job.next(made.position)));
                 case DONE -> {
+                    Version version = steps.bound(instance.workflow(), instance.version());
+                    Step at = version.at(instance.step());
+                    Step then = version.after(instance.step());
+                    if (then == null) throw new IllegalStateException("The step has no next step in its version");
                     ObjectNode data = ((ObjectNode) next.get("data"));
-                    if (result != null) result.fields().forEachRemaining(item -> data.set(item.getKey(), item.getValue()));
-                    if (bytes(data).length > limits.instance()) {
+                    Worked worked = outputs(version, at, result, job.data(), data);
+                    if (worked.incident() != null) {
+                        // The done counts, and nothing of its result is written: the worker's job is tried again.
+                        incident(made, instance.subject, next, job.subject, job.next(made.position), worked.incident());
+                        break;
+                    }
+                    data.setAll(worked.items());
+                    if (over(data, limits.instance())) {
                         return made.refused("VAL_VARIABLE_MAP_TOO_LARGE", "The instance's data would be over the "
                                 + "instance limit of " + limits.instance() + " bytes");
                     }
-                    Steps.Next then = steps.next(instance.workflow(), instance.version(), instance.step());
                     Moves moves = new Moves(made, found, steps, limits);
                     moves.track(instance.subject, next);
                     // The instance before its job, as it leaves its step; then it stands at the next one.
                     made.write(instance.subject, bytes(next));
                     made.write(job.subject, bytes(job.next(made.position).put("state", "DONE")));
-                    moves.enter(next, then);
+                    moves.enter(next, version, then);
                 }
                 case FAILURE -> {
                     JsonNode asked = field(command, "triesLeft");
@@ -535,7 +545,7 @@ final class Decide {
                     if (asked != null && asked.canConvertToInt()) left = Math.min(left, asked.asInt());
                     if (left >= 1) {
                         // The workflow's wait, or the failure's when it is shorter; never a longer one.
-                        Duration wait = steps.wait(instance.workflow(), instance.version(), instance.step());
+                        Duration wait = task(steps.bound(instance.workflow(), instance.version()), instance.step()).waitTime();
                         JsonNode shorter = field(command, "wait");
                         if (shorter != null && Duration.parse(shorter.asText()).compareTo(wait) < 0) {
                             wait = Duration.parse(shorter.asText());
@@ -547,7 +557,8 @@ final class Decide {
                                 .put("reason", exhausted(job.step()));
                         JsonNode text = field(command, "failureText");
                         if (text != null) incident.put("failureText", Forms.cut(text.asText(), limits.failureText()));
-                        incident(made, instance, next, job, incident, 0);
+                        incident(made, instance.subject, next, job.subject,
+                                job.next(made.position).put("triesLeft", 0), incident);
                     }
                 }
                 case ERROR -> {
@@ -555,7 +566,7 @@ final class Decide {
                             .put("reason", unhandled(job.step())).put("errorCode", command.get("errorCode").asText());
                     JsonNode detail = field(command, "errorDetail");
                     if (detail != null) incident.put("errorDetail", detail.asText());
-                    incident(made, instance, next, job, incident, job.triesLeft());
+                    incident(made, instance.subject, next, job.subject, job.next(made.position), incident);
                 }
                 default -> throw new IllegalArgumentException(kind.token);
             }
@@ -567,6 +578,117 @@ final class Decide {
             return faulted(made, instance.subject, instance, "The engine met an error it did not foresee while "
                     + "deciding for the instance");
         }
+    }
+
+    private static Step task(Version version, String step) {
+        Step at = version.at(step);
+        if (at == null || at.what() != Step.What.TASK) throw new IllegalStateException("The step is no task of its version");
+        return at;
+    }
+
+    /** The bytes the JSON null takes. */
+    private static final int NULL = 4;
+
+    /** What a task's parameters give: the data items worked out, and the incident of the first that gives none, or null. */
+    private record Worked(ObjectNode items, ObjectNode incident) {
+    }
+
+    /**
+     * A job's data: its instance's, with its task's inputs over it, each worked out on the instance's data in the order
+     * of the file, a later one of a name winning. It stops at the first that gives no value or takes the data over the
+     * instance limit, with the incident that names it and the data so far.
+     */
+    private static Worked inputs(Version version, Step task, JsonNode data, Decision.Limits limits) {
+        ObjectNode items = data.deepCopy();
+        if (task.inputs().isEmpty()) return new Worked(items, null);
+        // The size is kept beside the items, and each value is measured once, however many inputs give it or replace it:
+        // neither the items nor a large one among them is written out at each input.
+        long size = bytes(items).length;
+        Map<JsonNode, Integer> values = new IdentityHashMap<>();
+        Map<String, Integer> written = new HashMap<>();
+        for (Step.Parameter input : task.inputs()) {
+            Result result = WorkOut.of(version.node(input.body()), name -> value(data.get(name)));
+            if (result instanceof NoValue none) {
+                return new Worked(items, noValue("input", input, task, none));
+            }
+            ObjectNode item = item((Value) result);
+            JsonNode before = items.get(input.name());
+            int takes = values.computeIfAbsent(item.get("value"), value -> bytes(value).length)
+                    + bytes(item(new Value(item.get("type").asText(), NullNode.getInstance()))).length - NULL;
+            long grown = before != null
+                    ? takes - written.computeIfAbsent(input.name(), name -> bytes(before).length)
+                    : bytes(TextNode.valueOf(input.name())).length + 1L + takes + (items.isEmpty() ? 0 : 1);
+            if (size + grown > limits.instance()) {
+                return new Worked(items, JSON.createObjectNode().put("code", "VAL_VARIABLE_MAP_TOO_LARGE")
+                        .put("reason", "The input " + input.name() + " of step " + task.id() + " would take its job's data "
+                                + "over the instance limit of " + limits.instance() + " bytes").put("input", input.name()));
+            }
+            size += grown;
+            written.put(input.name(), takes);
+            items.set(input.name(), item);
+        }
+        return new Worked(items, null);
+    }
+
+    /**
+     * What a done writes into the instance's data: each item of its result but one named as an input, then the task's
+     * outputs, each worked out in the order of the file on the result, then the job's inputs, then the instance's data;
+     * or the incident of the first that gives no value.
+     */
+    private static Worked outputs(Version version, Step task, JsonNode result, JsonNode job, JsonNode data) {
+        Set<String> inputs = new HashSet<>();
+        for (Step.Parameter input : task.inputs()) inputs.add(input.name());
+        ObjectNode items = JSON.createObjectNode();
+        if (result != null) {
+            result.fields().forEachRemaining(item -> {
+                if (!inputs.contains(item.getKey())) items.set(item.getKey(), item.getValue());
+            });
+        }
+        for (Step.Parameter output : task.outputs()) {
+            Result worked = WorkOut.of(version.node(output.body()), name -> value(
+                    result != null && result.has(name) ? result.get(name)
+                            : inputs.contains(name) ? job.get(name) : data.get(name)));
+            if (worked instanceof NoValue none) return new Worked(null, noValue("output", output, task, none));
+            items.set(output.name(), item((Value) worked));
+        }
+        return new Worked(items, null);
+    }
+
+    /**
+     * Whether data, as the engine writes it, is over {@code limit} bytes. It is measured item by item and no further than
+     * the limit, so that data which names one large item many times is never written out to be refused.
+     */
+    private static boolean over(JsonNode data, int limit) {
+        // The braces, and a comma before every item but the first.
+        long size = 1 + (data.isEmpty() ? 1 : 0);
+        for (var items = data.fields(); items.hasNext() && size <= limit; ) {
+            var item = items.next();
+            size += 1 + named(item.getKey(), item.getValue());
+        }
+        return size > limit;
+    }
+
+    /** The bytes an item takes in its data under its name, without the comma before it. */
+    private static long named(String name, JsonNode item) {
+        return bytes(TextNode.valueOf(name)).length + 1L + bytes(item).length;
+    }
+
+    private static ObjectNode noValue(String kind, Step.Parameter parameter, Step task, NoValue none) {
+        return JSON.createObjectNode().put("code", "BUS_PARAMETER_NO_VALUE")
+                .put("reason", "The " + kind + " " + parameter.name() + " of step " + task.id() + " gave no value: it "
+                        + none.what())
+                .put(kind, parameter.name()).put("expression", parameter.body());
+    }
+
+    /** A data item as an expression reads it, missing when the data does not hold it. */
+    private static Value value(JsonNode item) {
+        return item == null ? Value.MISSING : new Value(item.get("type").asText(), item.get("value"));
+    }
+
+    private static ObjectNode item(Value value) {
+        ObjectNode item = JSON.createObjectNode().put("type", value.carried().type());
+        item.set("value", value.carried().value());
+        return item;
     }
 
     private static String exhausted(String step) {
@@ -581,12 +703,13 @@ final class Decide {
      * The largest record a decision writes, a job in Incident: its own fields, with the longest
      * identities and job type, then the instance's data up to the instance limit, a failure text up to its limit with
      * each byte written as an escape of six, and a business error up to the command limit. A step's id, which the
-     * workflow gives, is not counted: a report whose record would not fit is refused when it is decided.
+     * workflow gives, is not counted, nor a parameter's name and expression: a report whose record would not fit is refused when it is decided.
      */
     static long largestRecord(Decision.Limits limits) {
         String instance = Integer.MAX_VALUE + "-" + Long.MAX_VALUE + "-" + Long.MAX_VALUE;
         ObjectNode job = JSON.createObjectNode().put("kind", "job").put("id", instance + "-" + Long.MAX_VALUE)
-                .put("instance", instance).put("step", "").put("type", "\u0800".repeat(256))
+                .put("instance", instance).put("workflow", "w".repeat(Forms.NAME)).put("version", Long.MAX_VALUE)
+                .put("step", "").put("type", "\u0800".repeat(256))
                 .put("try", Integer.MAX_VALUE).put("triesLeft", Integer.MAX_VALUE).put("state", "INCIDENT")
                 .put("revision", Long.MAX_VALUE);
         job.putObject("data");
@@ -595,16 +718,15 @@ final class Decide {
         return bytes(job).length + (long) limits.instance() + 6L * limits.failureText() + limits.command();
     }
 
-    /** The job and the instance with the incident of the step: the instance's names the job. */
-    private static void incident(Made made, Instance instance, ObjectNode next, Job job, ObjectNode incident, int left) {
-        made.raise(incident.get("code").asText(), Instance.id(instance.subject), instance.workflow(), job.type());
-        ObjectNode onInstance = incident.deepCopy();
-        onInstance.put("job", job.id());
-        next.set("incident", onInstance);
-        made.write(instance.subject, bytes(next));
-        ObjectNode failed = job.next(made.position).put("state", "INCIDENT").put("triesLeft", left);
-        failed.set("incident", incident);
-        made.write(job.subject, bytes(failed));
+    /** The {@code job} and its instance {@code next} with the incident of the step: the instance's names the job. */
+    private static void incident(Made made, String subject, ObjectNode next, String jobSubject, ObjectNode job,
+                                 ObjectNode incident) {
+        made.raise(incident.get("code").asText(), Instance.id(subject), next.get("workflow").asText(),
+                job.get("type").asText());
+        next.set("incident", incident.deepCopy().put("job", job.get("id").asText()));
+        made.write(subject, bytes(next));
+        job.put("state", "INCIDENT").set("incident", incident);
+        made.write(jobSubject, bytes(job));
     }
 
     /**
@@ -702,27 +824,36 @@ final class Decide {
             ObjectNode next = instance.next(made.position);
             switch (kind) {
                 case RETRY -> {
-                    Version version = steps.version(instance.workflow(), instance.version());
-                    Step at = version == null ? null : version.at(instance.step());
-                    if (at != null && at.what() == Step.What.CALL) {
-                        // The call starts again, with the version it asks for, as a new called instance.
-                        next.remove("incident");
+                    Version version = steps.bound(instance.workflow(), instance.version());
+                    Step at = version.at(instance.step());
+                    next.remove("incident");
+                    if (at != null && at.what() != Step.What.TASK) {
+                        // The call starts again, with the version it asks for, as a new called instance; a gateway's
+                        // conditions are worked out again, on the instance's data.
                         Moves moves = new Moves(made, found, steps, limits);
                         moves.track(instance.subject, next);
-                        moves.call(next, at);
+                        moves.enter(next, version, at);
                         break;
                     }
                     // A service task's incident is on its job.
                     if (stepJob == null || !stepJob.state().equals("INCIDENT")) {
                         throw new IllegalStateException("The step's incident has no job in Incident");
                     }
-                    int tries = steps.tries(instance.workflow(), instance.version(), instance.step());
-                    next.remove("incident");
-                    made.write(instance.subject, bytes(next));
-                    ObjectNode waiting = stepJob.next(made.position).put("state", "WAITING")
-                            .put("try", stepJob.tryNumber() + 1).put("triesLeft", tries);
+                    Step task = task(version, instance.step());
+                    ObjectNode waiting = stepJob.next(made.position);
                     waiting.remove("incident");
-                    made.write(stepJob.subject, bytes(waiting));
+                    if (instance.hasInputIncident()) {
+                        // The job's inputs, which gave it no data to wait with, are worked out again.
+                        Worked worked = inputs(version, task, next.get("data"), limits);
+                        waiting.set("data", worked.items());
+                        if (worked.incident() != null) {
+                            incident(made, instance.subject, next, stepJob.subject, waiting, worked.incident());
+                            break;
+                        }
+                    }
+                    made.write(instance.subject, bytes(next));
+                    made.write(stepJob.subject, bytes(waiting.put("state", "WAITING").put("try", stepJob.tryNumber() + 1)
+                            .put("triesLeft", task.tries())));
                 }
                 case RESTRICT -> made.write(instance.subject, bytes(next.put("state", "RESTRICTED")));
                 case LIFT -> {
@@ -1008,42 +1139,90 @@ final class Decide {
             return null;
         }
 
-        /** The instance stands at {@code step} of {@code version}: a task issues its job, a call is made, the end completes it. */
+        /**
+         * The instance moves along its version's paths from {@code step}, which it has reached: through the gateways in
+         * a row, each at most once, since a load refuses a loop of gateways only; a task issues its job, a call is made,
+         * an end completes it.
+         */
         void enter(ObjectNode node, Version version, Step step) {
-            switch (step.what()) {
+            Step at = step;
+            while (at.what() == Step.What.GATEWAY) {
+                Step.Path path = path(node, version, at);
+                if (path == null) return;
+                at = version.at(path.to());
+            }
+            switch (at.what()) {
                 case TASK -> {
-                    node.put("step", step.id());
-                    write(node);
-                    issue(made, node.get("id").asText(), step.id(), step.type(), step.tries(), node.get("data"));
+                    node.put("step", at.id());
+                    issue(node, version, at);
                 }
-                case CALL -> call(node, step);
+                case CALL -> call(node, at);
                 case END -> {
-                    node.put("step", step.id()).put("state", "COMPLETE");
+                    node.put("step", at.id()).put("state", "COMPLETE");
                     write(node);
                     ended(node);
                 }
+                default -> throw new IllegalStateException("The instance stands at no step it can wait at");
             }
         }
 
-        /** The instance stands at the step that follows its own, as the steps give it. */
-        void enter(ObjectNode node, Steps.Next then) {
-            switch (then.what()) {
-                case TASK -> {
-                    node.put("step", then.step());
-                    write(node);
-                    issue(made, node.get("id").asText(), then.step(), then.type(), then.tries(), node.get("data"));
+        /**
+         * The path the instance takes at {@code gateway}: of the first condition that is true, in the order of the file,
+         * or the default when every one is false; a default's own condition is not worked out, and one path out with no
+         * condition is taken. Null when the instance is Incident at the gateway: a condition gave no true or false
+         * before any was true, or every one is false and there is no default.
+         */
+        private Step.Path path(ObjectNode node, Version version, Step gateway) {
+            JsonNode data = node.get("data");
+            Step.Path standard = null;
+            for (Step.Path path : gateway.paths()) {
+                if (path.id().equals(gateway.defaultPath())) {
+                    standard = path;
+                    continue;
                 }
-                case CALL -> {
-                    Version version = steps.version(node.get("workflow").asText(), node.get("version").asLong());
-                    if (version == null) throw new IllegalStateException("The instance's version is not known");
-                    call(node, version.at(then.step()));
+                if (path.condition() == null) return path;
+                Result result = WorkOut.of(version.node(path.condition()), name -> value(data.get(name)));
+                if (!(result instanceof Value value) || !value.decides()) {
+                    String what = result instanceof NoValue none ? none.what() : "gives " + ((Value) result).words();
+                    node.put("step", gateway.id());
+                    incident(node, JSON.createObjectNode().put("code", "BUS_CONDITION_NO_VALUE")
+                            .put("reason", "The condition of path " + path.id() + " at gateway " + gateway.id()
+                                    + " gave no value: it " + what)
+                            .put("path", path.id()).put("expression", path.condition()));
+                    return null;
                 }
-                case END -> {
-                    node.put("step", then.step()).put("state", "COMPLETE");
-                    write(node);
-                    ended(node);
-                }
+                if (value.value().booleanValue()) return path;
             }
+            if (standard == null) {
+                node.put("step", gateway.id());
+                incident(node, "BUS_NO_PATH", "Every condition of gateway " + gateway.id() + " was false, and it has no "
+                        + "default path");
+            }
+            return standard;
+        }
+
+        /**
+         * The job of the task the instance has reached, its first try, named by the instance and the decision's position,
+         * with the instance's data and the task's inputs over it: Waiting; or Incident, and the instance with it, when
+         * an input gives no value or takes the data over the instance limit.
+         */
+        private void issue(ObjectNode node, Version version, Step task) {
+            String instance = node.get("id").asText();
+            String id = instance + "-" + made.position;
+            ObjectNode job = JSON.createObjectNode().put("kind", "job").put("id", id).put("instance", instance)
+                    .put("workflow", node.get("workflow").asText()).put("version", version.number).put("step", task.id())
+                    .put("type", task.type()).put("try", 1).put("triesLeft", task.tries()).put("state", "WAITING")
+                    .put("revision", made.position);
+            Worked worked = inputs(version, task, node.get("data"), limits);
+            job.set("data", worked.items());
+            String subject = "rec." + made.part + ".job." + instance + "." + id + "." + task.type();
+            if (worked.incident() != null) {
+                Decide.incident(made, subjects.get(instance), node, subject, job, worked.incident());
+                return;
+            }
+            write(node);
+            made.write(subject, bytes(job));
+            made.issued(task.type());
         }
 
         /**
@@ -1070,7 +1249,7 @@ final class Decide {
             }
             ObjectNode data = JSON.createObjectNode();
             copy(step.in(), node.get("data"), data);
-            if (bytes(data).length > limits.instance()) {
+            if (over(data, limits.instance())) {
                 incident(node, "VAL_VARIABLE_MAP_TOO_LARGE", "The camunda:in copy of call " + step.id() + " would make "
                         + "the called instance over the instance limit of " + limits.instance() + " bytes");
                 return;
@@ -1106,17 +1285,24 @@ final class Decide {
             moveOn(node, version(node.get("workflow").asText(), node.get("version").asLong()), at);
         }
 
-        /** The call step's incident: the instance waits at it until a retry. */
+        /** The incident of a call step or a gateway, which has no job: the instance waits at it until a retry. */
         private void incident(ObjectNode node, String code, String reason) {
-            node.putObject("incident").put("code", code).put("reason", reason);
-            made.raise(code, node.get("id").asText(), node.get("workflow").asText(), null);
+            incident(node, JSON.createObjectNode().put("code", code).put("reason", reason));
+        }
+
+        private void incident(ObjectNode node, ObjectNode incident) {
+            node.set("incident", incident);
+            made.raise(incident.get("code").asText(), node.get("id").asText(), node.get("workflow").asText(), null);
             write(node);
         }
 
-        /** The items {@code copies} names that {@code from} holds, into {@code to} under their targets. */
+        /**
+         * The items {@code copies} names that {@code from} holds, into {@code to} under their targets: the same items, which
+         * no decision changes in place, so that many copies of a large one take no more room than it does.
+         */
         private static void copy(List<Step.Copy> copies, JsonNode from, ObjectNode to) {
             for (Step.Copy copy : copies) {
-                if (from.has(copy.source())) to.set(copy.target(), from.get(copy.source()).deepCopy());
+                if (from.has(copy.source())) to.set(copy.target(), from.get(copy.source()));
             }
         }
 
@@ -1148,7 +1334,7 @@ final class Decide {
             }
             ObjectNode data = node.get("data").deepCopy();
             copy(at.out(), ended.get("data"), data);
-            if (bytes(data).length > limits.instance()) {
+            if (over(data, limits.instance())) {
                 incident(node, "VAL_VARIABLE_MAP_TOO_LARGE", "The camunda:out copy of call " + at.id() + " would take "
                         + "the instance over the instance limit of " + limits.instance() + " bytes");
                 return;

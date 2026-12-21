@@ -96,12 +96,12 @@ class LoadDecisionTest {
         Decision first = load(Map.of(), deploymentCall("c", "d"), file("d"));
         Version c = Version.read("rec.1.ver.c.1", first.records().get(0).data());
         assertNotNull(c);
-        assertEquals(Step.call("Call", "d", Step.Binding.LOAD, 1L), c.first());
+        assertEquals(Step.call("Call", "d", Step.Binding.LOAD, 1L).to("End"), c.first());
         // The called workflow unchanged in the load: the number of its latest version, which the load reports.
         Version d3 = Version.read("rec.1.ver.d.3", relabel(load(Map.of(), file("d")).records().get(0).data(), 3));
         Decision again = load(Map.of("d", d3), deploymentCall("c", "d"), file("d"));
         assertEquals(List.of("rec.1.ver.c.1", "rec.1.out.operator-1.7", "rec.1.head"), subjects(again));
-        assertEquals(Step.call("Call", "d", Step.Binding.LOAD, 3L),
+        assertEquals(Step.call("Call", "d", Step.Binding.LOAD, 3L).to("End"),
                 Version.read("rec.1.ver.c.1", again.records().get(0).data()).first());
     }
 
@@ -111,7 +111,7 @@ class LoadDecisionTest {
                 + "<camunda:out source=\"paid\" target=\"paid\"/>"));
         assertEquals(List.of(), WireContract.errors("Version", d.records().get(0).data()));
         assertEquals(Step.call("Call", "billing", Step.Binding.LATEST, null, List.of(new Step.Copy("amount", "total")),
-                List.of(new Step.Copy("paid", "paid"))), Version.read("rec.1.ver.c.1", d.records().get(0).data()).first());
+                List.of(new Step.Copy("paid", "paid"))).to("End"), Version.read("rec.1.ver.c.1", d.records().get(0).data()).first());
     }
 
     @Test
@@ -158,7 +158,7 @@ class LoadDecisionTest {
         assertEquals(7, version.get("load").asLong());
         Version read = Version.read("rec.1.ver.a.3", third.records().get(0).data());
         assertNotNull(read);
-        assertEquals(List.of(Step.task("Check", "check.credit", 5, Duration.ofSeconds(30)), Step.end("End")), read.steps);
+        assertEquals(List.of(Step.task("Check", "check.credit", 5, Duration.ofSeconds(30)).to("End"), Step.end("End")), read.steps);
     }
 
     @Test
@@ -232,8 +232,35 @@ class LoadDecisionTest {
         assertEquals(List.of(), WireContract.errors("Head", d.records().get(4).data()));
         Version e = Version.read("rec.1.ver.e.1", d.records().get(2).data());
         assertNotNull(e);
-        assertEquals(Step.call("Call", "billing", Step.Binding.NUMBER, 2L), e.first());
+        assertEquals(Step.call("Call", "billing", Step.Binding.NUMBER, 2L).to("End"), e.first());
         assertEquals(Step.end("End"), e.after("Call"));
+    }
+
+    @Test
+    void aVersionKeepsItsGatewaysItsParametersAndItsPathsAndIsReadBackAsTheyWere() throws Exception {
+        List<Step> steps = List.of(
+                Step.task("Check", "check", 3, Duration.ofSeconds(10)).with(List.of(new Step.Parameter("n", "${amount}"),
+                        new Step.Parameter("none", "")), List.of(new Step.Parameter("total", "a text"))).to("Decide"),
+                Step.gateway("Decide", List.of(new Step.Path("p1", "Check", "${total > 10}"), new Step.Path("p2", "Call",
+                        "${ok}"), new Step.Path("p3", "End", null)), "p3"),
+                Step.call("Call", "billing", Step.Binding.LATEST, null).to("Join"),
+                Step.gateway("Join", List.of(new Step.Path("p4", "Other", null)), null), Step.end("End"), Step.end("Other"));
+        byte[] record = Version.record(new Workflow("a", steps), 1, 7, "<file/>");
+        assertEquals(List.of(), WireContract.errors("Version", record));
+        Version read = Version.read("rec.1.ver.a.1", record);
+        assertNotNull(read);
+        assertEquals(steps, read.steps);
+        assertEquals(steps.get(0), read.first());
+        assertEquals(steps.get(1), read.after("Check"));
+        // A record whose form leads to a step it does not hold, or has no end, or a gateway with no path, is no version.
+        for (String[] change : new String[][]{{"\"to\":\"Other\"", "\"to\":\"Nowhere\""},
+                {"\"next\":\"Join\"", "\"next\":\"Nowhere\""}, {"\"next\":\"Join\",", ""},
+                {"\"default\":\"p3\"", "\"default\":\"p4\""}, {"\"condition\":\"${ok}\"", "\"condition\":7"},
+                {"\"body\":\"a text\"", "\"body\":7"}, {"\"what\":\"END\"", "\"what\":\"STOP\""}}) {
+            String text = new String(record, java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(text.contains(change[0]), change[0] + " in " + text);
+            assertEquals(null, Version.read("rec.1.ver.a.1", bytes(text.replace(change[0], change[1]))), change[0]);
+        }
     }
 
     // ---- loads ---------------------------------------------------------------------------------------------------

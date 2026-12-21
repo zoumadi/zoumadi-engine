@@ -8,6 +8,7 @@ com.threeai.zoumadi.worker.Job public com.threeai.zoumadi.client.Outcome stillWo
 com.threeai.zoumadi.worker.Job public com.threeai.zoumadi.worker.Job trace(java.lang.String, java.lang.String)
 com.threeai.zoumadi.worker.Job public int triesLeft()
 com.threeai.zoumadi.worker.Job public int tryNumber()
+com.threeai.zoumadi.worker.Job public int version()
 com.threeai.zoumadi.worker.Job public java.lang.String data()
 com.threeai.zoumadi.worker.Job public java.lang.String id()
 com.threeai.zoumadi.worker.Job public java.lang.String instance()
@@ -15,6 +16,7 @@ com.threeai.zoumadi.worker.Job public java.lang.String step()
 com.threeai.zoumadi.worker.Job public java.lang.String traceparent()
 com.threeai.zoumadi.worker.Job public java.lang.String tracestate()
 com.threeai.zoumadi.worker.Job public java.lang.String type()
+com.threeai.zoumadi.worker.Job public java.lang.String workflow()
 com.threeai.zoumadi.worker.JobHandler interface
 com.threeai.zoumadi.worker.JobHandler public abstract void handle(com.threeai.zoumadi.worker.Job) throws java.lang.Exception
 com.threeai.zoumadi.worker.ZoumadiWorker class final implements java.lang.AutoCloseable

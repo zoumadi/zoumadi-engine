@@ -18,7 +18,7 @@ public final class Refusals {
     /** The broker's code when the head is no longer the one the write was conditional on. */
     static final int TAKEN_CODE = BrokerCodes.WRONG_LAST_SEQUENCE;
     /**
-     * A full room: a store that failed for the stream's room, as the probes measured on NATS 2.15.3, and a server's or
+     * A full room: a store that failed for the stream's room, as the probes measured on NATS 2.15.4, and a server's or
      * an account's storage, by NATS' codes for them, which no probe has met.
      */
     private static final Pattern ROOM = Pattern.compile("maximum (bytes|messages) exceeded");

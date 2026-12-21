@@ -11,9 +11,9 @@
 #   3. every third-party runtime dependency of the libraries has a permissive licence, since applications of any
 #      licence link them
 #   4. the libraries depend on nothing of the engine
-#
 #   5. deploy/image/THIRD-PARTY.txt lists every third-party library the image ships with its licence, and the
 #      licence's text is in licenses/
+#   6. a library whose jar holds another project's code has that project's licence stated here, for itself alone
 #
 # Usage: scripts/check-licenses.sh [tree]     (default: the tree this script is in)   exit 0 = PASS, 1 = FAIL
 #        INVENTORY=write scripts/check-licenses.sh   writes deploy/image/THIRD-PARTY.txt from the dependencies
@@ -63,7 +63,7 @@ if ! $MVN -B -ntp -q -f "$TREE/reactor/pom.xml" -DskipTests -Djacoco.skip=true -
 else
   python3 - "$TREE" "$MAVEN_REPO" "$OWN_GROUP" "$ENGINE_ALLOWED" "$LIBRARY_ALLOWED" "${INVENTORY:-check}" <<'EOF' \
     || fail=1
-import re, sys
+import re, sys, zipfile
 from pathlib import Path
 
 tree, repo, own = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
@@ -107,6 +107,27 @@ def licences(group, artifact, version, seen=0):
         return licences(tag(p, "groupId"), tag(p, "artifactId"), tag(p, "version"), seen + 1)
     return None
 
+# A jar may hold another project's code, whose licence its POM does not name. The licences of what such a jar holds are
+# stated here, as that project's own notice in the jar gives them; a jar that holds another project with no licence
+# stated here is refused. Each licence stated is taken for that library alone, beside the module's list.
+HELD = {
+    # The Jakarta Expression Language API, which the parser needs: the EPL-2.0 lets the engine carry it under its own
+    # licence, and the Classpath exception lets it be distributed in a program under AGPL-3.0-only too.
+    "org.cibseven.bpm.juel:cibseven-juel": {
+        "jakarta.el:jakarta.el-api": ("EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0",
+                                      ["EPL-2.0", "GPL-2.0-with-classpath-exception"]),
+    },
+}
+
+def held(group, artifact, version):
+    """The other projects whose Maven entry the library's jar holds, as group:artifact."""
+    jar = repo / Path(*group.split(".")) / artifact / version / f"{artifact}-{version}.jar"
+    if not jar.is_file():
+        return None
+    with zipfile.ZipFile(jar) as entries:
+        found = {re.match(r"META-INF/maven/([^/]+)/([^/]+)/.", name) for name in entries.namelist()}
+    return sorted({f"{m.group(1)}:{m.group(2)}" for m in found if m} - {f"{group}:{artifact}"})
+
 failed = False
 inventory = []
 for module in ("client", "worker", "engine"):
@@ -125,8 +146,19 @@ for module in ("client", "worker", "engine"):
         names = licences(group, artifact, version)
         idents = sorted({spdx(n) for n in names}) if names else ["UNKNOWN(no licence in the POM or its parents)"]
         print(f"  {group}:{artifact}:{version}  {', '.join(idents)}")
+        others = held(group, artifact, version)
+        if others is None:
+            bad.append(f"{group}:{artifact}:{version} has no jar in {repo} to look into")
+        holds = []
+        for other in others or []:
+            stated = HELD.get(f"{group}:{artifact}", {}).get(other) if module == "engine" else None
+            if stated is None:
+                bad.append(f"{group}:{artifact}:{version} holds {other}, whose licence is not stated")
+            else:
+                print(f"    holds {other}  {stated[0]}")
+                holds.append((other, *stated))
         if module == "engine":
-            inventory.append((f"{artifact}-{version}.jar", f"{group}:{artifact}:{version}", idents))
+            inventory.append((f"{artifact}-{version}.jar", f"{group}:{artifact}:{version}", idents, holds))
         # A dependency offered under several licences passes when one of them is allowed.
         if not any(i in allowed[module] for i in idents):
             bad.append(f"{group}:{artifact}:{version} {', '.join(idents)}")
@@ -145,10 +177,14 @@ holds it under /usr/share/licenses/third-party/<jar>/META-INF/. Made by scripts/
 
 """
 lines, missing = [], []
-for jar, coords, idents in sorted(inventory):
+for jar, coords, idents, holds in sorted(inventory):
     texts = [f"licenses/{i}.txt" for i in idents]
     missing += [t for t in texts if not (tree / t).is_file()]
     lines.append(f"{jar}  {coords}  {', '.join(idents)}  {', '.join(texts)}")
+    for other, licence, names in holds:
+        texts = [f"licenses/{n}.txt" for n in names]
+        missing += [t for t in texts if not (tree / t).is_file()]
+        lines.append(f"  holds {other}  {licence}  {', '.join(texts)}")
 expected = HEAD + "\n".join(lines) + "\n"
 target = tree / "deploy" / "image" / "THIRD-PARTY.txt"
 if sys.argv[6] == "write":
@@ -162,7 +198,7 @@ if not target.is_file() or target.read_text() != expected:
     print("FAIL: deploy/image/THIRD-PARTY.txt does not list the engine's runtime libraries as they are; "
           "run INVENTORY=write scripts/check-licenses.sh")
 else:
-    print(f"PASS: deploy/image/THIRD-PARTY.txt lists the {len(lines)} libraries the image ships, each licence's text in licenses/")
+    print(f"PASS: deploy/image/THIRD-PARTY.txt lists the {len(inventory)} libraries the image ships, each licence's text in licenses/")
 sys.exit(1 if failed else 0)
 EOF
 fi

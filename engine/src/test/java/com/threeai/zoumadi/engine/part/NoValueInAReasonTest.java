@@ -86,6 +86,19 @@ class NoValueInAReasonTest {
                 + "\",\"errorDetail\":\"" + MARK + "\""));
         // A call to a workflow not loaded.
         start("caller");
+        // Expressions that give no value on a marked item, and a gateway with no path left.
+        String marked = "\"" + MARK + "\"";
+        store.load("gate", 1, Step.gateway("Gate", List.of(Walk.path("p", "End", "${a > 1 || a == " + marked + "}")), null), END);
+        start("gate");
+        store.load("closed", 1, Step.gateway("Gate", List.of(Walk.path("p", "End", "${a != " + marked + "}")), null), END);
+        start("closed");
+        store.load("input", 1, CHECK.with(List.of(new Step.Parameter("i", "${!a}")), List.of()), END);
+        start("input");
+        store.load("output", 1, CHECK.with(List.of(), List.of(new Step.Parameter("o", "${r && a}"))), END);
+        String giving = start("output");
+        String givingJob = giving + "-" + giving.split("-")[1];
+        decide("cmd.3.done.worker-1.check", report(giving, "Check", givingJob, 1, ",\"data\":{\"r\":" + ITEM + "}"));
+        decide("cmd.3.start.caller-1.orders", "{\"requestId\":\"r\",\"data\":{\"a\":" + ITEM.replace("String", "Date") + "}}");
         // A record that cannot be read, and what it holds.
         store.put("rec.3.inst.3-77-1.orders", (MARK + " not json").getBytes(StandardCharsets.UTF_8));
         decide("cmd.3.restrict.operator-1", "{\"instance\":\"3-77-1\"}");
@@ -100,6 +113,9 @@ class NoValueInAReasonTest {
         load(wrap("c", task("check*")));
         load(wrap("d", task("check")), wrap("d", task("check")));
         load(call("e", "missing"));
+        load(wrap("f", task("check").replace("/>", "><bpmn:extensionElements><camunda:inputOutput>"
+                + "<camunda:inputParameter name=\"a\">${" + MARK + ".part}</camunda:inputParameter></camunda:inputOutput>"
+                + "</bpmn:extensionElements></bpmn:serviceTask>")));
 
         assertEquals(List.of(), reasons.stream().filter(r -> r.contains(MARK)).toList(), "a reason quotes a value");
         assertEquals(codesOfTheDecisions(), made, "every code the decisions give is made once here");

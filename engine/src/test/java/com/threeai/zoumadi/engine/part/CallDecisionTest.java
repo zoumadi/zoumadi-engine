@@ -150,6 +150,21 @@ class CallDecisionTest {
     }
 
     @Test
+    void manyCopiesOfOneLargeItemAreAnIncidentWithoutBeingWrittenOut() throws Exception {
+        List<Step.Copy> copies = new java.util.ArrayList<>();
+        for (int k = 0; k < 12_000; k++) copies.add(new Step.Copy("a", "c" + k));
+        String large = "\"a\":" + Walk.text("x".repeat(250_000));
+        store.load("orders", 1, Step.call("Pay", "billing", Step.Binding.LATEST, null, copies, List.of()), END);
+        store.load("billing", 1, CHECK, END);
+        start("orders", "{\"requestId\":\"r\",\"data\":{" + large + "}}", LIMITS);
+        assertEquals("VAL_VARIABLE_MAP_TOO_LARGE", instance("3-10-1", "orders").get("incident").get("code").asText());
+        store.load("back", 1, Step.call("Pay", "billing", Step.Binding.LATEST, null, List.of(), copies), END);
+        start("back");
+        done("3-11-2", "Check", "3-11-2-11", "check", large);
+        assertEquals("VAL_VARIABLE_MAP_TOO_LARGE", instance("3-11-1", "back").get("incident").get("code").asText());
+    }
+
+    @Test
     void anOutCopyOverTheLimitIsAnIncidentTheCalledStaysCompleteAndARetryStartsTheCallAgain() throws Exception {
         Decision.Limits narrow = Decision.Limits.of(256 * 1024, 80, 2048, 255, 1024 * 1024);
         store.load("orders", 1, call("Pay", "billing", Step.Binding.LATEST, null, null, "p:" + "y".repeat(60)), END);
@@ -455,6 +470,70 @@ class CallDecisionTest {
         assertEquals("{\"r\":" + LONG + "}", root.get("data").toString());
     }
 
+    // ---- a call and a gateway ------------------------------------------------------------------------------------------
+
+    /** Goes to Charge when {@code paid} is true, to the end when it is false. */
+    private static final Step PAID = Step.gateway("Paid", List.of(Walk.path("yes", "Charge", "${paid}"),
+            Walk.path("no", "End", null)), "no");
+
+    @Test
+    void aCalledWorkflowWhoseFirstStepIsAGatewayMovesOnFromItOrIsIncidentAtItWhileItsCallerWaits() throws Exception {
+        store.load("orders", 1, call("Pay", "billing", Step.Binding.LATEST, null, "a:paid", null), END);
+        store.load("billing", 1, PAID, CHARGE, END);
+        start("orders", "{\"requestId\":\"r\",\"data\":{\"a\":" + TRUE + "}}", LIMITS);
+        assertEquals("Charge", instance("3-10-2", "billing").get("step").asText());
+        start("orders", "{\"requestId\":\"r\",\"data\":{\"a\":" + TRUE.replace("true", "false") + "}}", LIMITS);
+        assertEquals("COMPLETE", instance("3-11-2", "billing").get("state").asText());
+        assertEquals("COMPLETE", instance("3-11-1", "orders").get("state").asText(), "its end moves the caller on at once");
+        start("orders");
+        JsonNode called = instance("3-12-2", "billing");
+        assertEquals("Paid BUS_CONDITION_NO_VALUE", called.get("step").asText() + " "
+                + called.get("incident").get("code").asText());
+        JsonNode caller = instance("3-12-1", "orders");
+        assertEquals("Pay 3-12-2", caller.get("step").asText() + " " + caller.get("calledInstance").asText());
+        assertFalse(caller.has("incident"));
+    }
+
+    @Test
+    void aCalledInstancesEndMovesItsCallerThroughAGatewayOnTheItemsItGave() throws Exception {
+        store.load("orders", 1, call("Pay", "billing", Step.Binding.LATEST, null, null, "r:paid"), PAID, CHARGE, END);
+        store.load("billing", 1, CHECK, END);
+        start("orders");
+        done("3-10-2", "Check", "3-10-2-10", "check", "\"r\":" + TRUE);
+        JsonNode caller = instance("3-10-1", "orders");
+        assertEquals("Charge", caller.get("step").asText());
+        assertFalse(caller.has("calledInstance"));
+        // An item of another kind: the caller is Incident at the gateway, the call behind it.
+        start("orders");
+        done("3-12-2", "Check", "3-12-2-12", "check", "\"r\":" + TEXT);
+        caller = instance("3-12-1", "orders");
+        assertEquals("Paid ACTIVE BUS_CONDITION_NO_VALUE", caller.get("step").asText() + " " + caller.get("state").asText()
+                + " " + caller.get("incident").get("code").asText());
+        assertFalse(caller.has("calledInstance"));
+        assertEquals("COMPLETE", instance("3-12-2", "billing").get("state").asText());
+    }
+
+    @Test
+    void aLiftAndAGoOnMoveACallingInstanceThroughAGateway() throws Exception {
+        store.load("orders", 1, call("Pay", "billing", Step.Binding.LATEST, null, null, "r:paid"), PAID, CHARGE, END);
+        store.load("billing", 1, CHECK, END);
+        start("orders");
+        operator("restrict", "3-10-1");
+        done("3-10-2", "Check", "3-10-2-10", "check", "\"r\":" + TRUE);
+        assertEquals("Pay", instance("3-10-1", "orders").get("step").asText());
+        operator("lift", "3-10-1");
+        assertEquals("Charge", instance("3-10-1", "orders").get("step").asText());
+        // A second calling instance of one decision moves on with the go on, through its gateway.
+        store.load("root", 1, call("Mid", "mid", Step.Binding.LATEST, null, null, "r:paid"), PAID, CHARGE, END);
+        store.load("mid", 1, call("Leaf", "billing", Step.Binding.LATEST, null, null, "r:r"), END);
+        Decision started = start("root");
+        goOn(started.goOn());
+        Decision ended = done("3-15-1", "Check", "3-15-1-15", "check", "\"r\":" + TRUE);
+        assertEquals("Mid", instance("3-14-1", "root").get("step").asText());
+        goOn(ended.goOn());
+        assertEquals("Charge", instance("3-14-1", "root").get("step").asText());
+    }
+
     // ---- commands --------------------------------------------------------------------------------------------------
 
     private static final String LONG = "{\"type\":\"Long\",\"value\":5}";
@@ -500,7 +579,7 @@ class CallDecisionTest {
         }
         String job = "rec.3.job.3-" + depth + "-1.3-" + depth + "-1-" + depth + ".check";
         store.put(job, bytes(JSON.createObjectNode().put("kind", "job").put("id", "3-" + depth + "-1-" + depth)
-                .put("instance", "3-" + depth + "-1").put("step", "Check").put("type", "check").put("try", 1)
+                .put("instance", "3-" + depth + "-1").put("workflow", "chain").put("version", 1).put("step", "Check").put("type", "check").put("try", 1)
                 .put("triesLeft", 3).put("state", "WAITING").put("revision", depth).set("data", JSON.createObjectNode())));
         return job;
     }

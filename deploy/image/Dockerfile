@@ -5,10 +5,10 @@
 # the engine the commit its build-information gauge names, by `make image IMAGE=zoumadi:<release>`: a build of a commit
 # then gives the same image, its bases named by digest, and the files it copies and makes at the commit's time, until
 # Alpine publishes a fix of a package the image takes.
-ARG NATS_IMAGE=nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
+ARG NATS_IMAGE=nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
 FROM ${NATS_IMAGE} AS nats
 
-FROM eclipse-temurin:21.0.10_7-jre-alpine@sha256:ad0cdd9782db550ca7dde6939a16fd850d04e683d37d3cff79d84a5848ba6a5a
+FROM eclipse-temurin:21.0.13.1_2-jre-alpine@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70
 ARG NATS_IMAGE
 LABEL org.opencontainers.image.title="Zoumadi engine" \
       org.opencontainers.image.licenses="BUSL-1.1" \

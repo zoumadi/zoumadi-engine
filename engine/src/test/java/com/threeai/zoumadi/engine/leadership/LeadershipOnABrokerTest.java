@@ -49,7 +49,7 @@ class LeadershipOnABrokerTest {
 
     @BeforeAll
     static void up() {
-        nats = new GenericContainer<>(DockerImageName.parse("nats:2.15.3-alpine")).withCommand("-js", "-n", "n1")
+        nats = new GenericContainer<>(DockerImageName.parse("nats:2.15.4-alpine")).withCommand("-js", "-n", "n1")
                 .withExposedPorts(4222).waitingFor(Wait.forLogMessage(".*Server is ready.*", 1));
         nats.start();
     }

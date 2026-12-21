@@ -56,7 +56,7 @@ class TimeKeeperTest {
 
     @BeforeAll
     static void up() {
-        nats = new GenericContainer<>(DockerImageName.parse("nats:2.15.3-alpine")).withCommand("-js")
+        nats = new GenericContainer<>(DockerImageName.parse("nats:2.15.4-alpine")).withCommand("-js")
                 .withExposedPorts(4222).waitingFor(Wait.forLogMessage(".*Server is ready.*", 1));
         nats.start();
     }
@@ -170,7 +170,8 @@ class TimeKeeperTest {
     /** A job record, as the part processor writes it. */
     private void write(int part, String id, String type, String state, long revision, String more) throws Exception {
         String instance = id.substring(0, id.lastIndexOf('-'));
-        byte[] record = ("{\"kind\":\"job\",\"id\":\"" + id + "\",\"instance\":\"" + instance + "\",\"step\":\"Check\""
+        byte[] record = ("{\"kind\":\"job\",\"id\":\"" + id + "\",\"instance\":\"" + instance
+                + "\",\"workflow\":\"orders\",\"version\":1,\"step\":\"Check\""
                 + ",\"type\":\"" + type + "\",\"try\":1,\"triesLeft\":3,\"state\":\"" + state + "\",\"revision\":"
                 + revision + ",\"data\":{}" + more + "}").getBytes(StandardCharsets.UTF_8);
         connection.jetStream().publish("rec." + part + ".job." + instance + "." + id + "." + type, record);

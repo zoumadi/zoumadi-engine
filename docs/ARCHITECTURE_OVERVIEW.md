@@ -62,21 +62,28 @@ A workflow that uses only what the engine runs behaves as on Camunda 7, except i
 - Instances cannot be looked up by their correlation key; Camunda 7 queries instances by business key.
 - A process `id` and a job type follow the engine's name rules, and a data item's name may hold no control character
   and no character outside the Basic Multilingual Plane; Camunda 7 accepts wider names.
-- Values are text, whole number, decimal number, true or false, date, JSON or bytes; a Camunda 7 Integer, Short, Xml,
+- Values are text, whole number, decimal number, true or false, date, JSON or bytes, or a null with no type; a Camunda 7 Integer, Short, Xml,
   Object or File value is refused, naming what to send instead.
 - An item a `camunda:in` or `camunda:out` copy names that its source does not hold is not copied, and its target stays
   as it is; Camunda 7 sets the target to an item with no value.
+- A name in an expression that the instance does not hold equals `null`; Camunda 7 fails the expression.
+- Values of two different types, an ordering with `null`, and `&&`, `||` or `!` on anything but true or false give no
+  value and stop the step at an incident; Camunda 7 turns text into a number and into true or false, and makes an
+  ordering with `null` false.
+- An output parameter that gives no value makes the job an incident and writes nothing of the result; in Camunda 7 the
+  worker's completion fails and the task is taken again when its lock runs out.
+- An exclusive gateway with more than one path out, no default and one path without a condition is refused at load,
+  as in Camunda 8; Camunda 7 loads it, taking that path as the default.
 
 ## Not yet in this release
 
-The engine runs service tasks and calls in a line from the start event to the end event. This release does not yet
-run:
+The engine runs service tasks, calls and exclusive gateways from the start event to an end event. This release does
+not yet run:
 
 - **Starting a chosen version**: a start names a version other than the latest.
 - **Batch start**: one command starts many instances.
-- **Choosing the data a job carries**: a job gives its worker only the items named for it.
-- **Gateways**: paths chosen by conditions on the data.
-- **Parallel work**: several paths at once, joined.
+- **Parallel work**: several paths at once, joined, with the parallel and inclusive gateways.
+- **Event-based gateway**: waiting for whichever of several events comes first.
 - **Timers**: waiting for a time or a duration.
 - **Messages**: a waiting instance moved on by a message naming it.
 - **Moving an instance** to another step of its workflow.

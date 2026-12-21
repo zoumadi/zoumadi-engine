@@ -3,6 +3,7 @@
 
 package com.threeai.zoumadi.engine.part;
 
+import com.threeai.zoumadi.engine.workflow.Step;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -29,22 +30,10 @@ class JobMessageTest {
     private static final String REFERENCE = "\"instance\":\"1-7-1\",\"step\":\"Check\",\"job\":\"1-7-1-20\"";
     private static final String INCIDENT = ",\"incident\":{\"code\":\"BUS_RETRIES_EXHAUSTED\",\"reason\":\"r\",\"job\":\"1-7-1-20\"}";
     /** Check, then Ship, a service task of type ship, then the end. */
-    private static final Steps STEPS = new Steps() {
-        @Override
-        public int tries(String workflow, long version, String step) {
-            return 3;
-        }
-
-        @Override
-        public Duration wait(String workflow, long version, String step) {
-            return Duration.ofSeconds(10);
-        }
-
-        @Override
-        public Next next(String workflow, long version, String step) {
-            return step.equals("Check") ? new Next("Ship", Next.What.TASK, "ship", 2) : new Next("End", Next.What.END, null, 0);
-        }
-    };
+    private static final Version ORDERS = Loaded.version("orders", 2,
+            Step.task("Check", "check.credit", 3, Duration.ofSeconds(10)), Step.task("Ship", "ship", 2, Duration.ofSeconds(10)),
+            Step.end("End"));
+    private static final Steps STEPS = (workflow, version) -> ORDERS;
 
     @Test
     void aJobADecisionMakesWaitingIsWrittenToItsTypesChannelAsTheJobAndTheDecision() throws Exception {
@@ -103,6 +92,27 @@ class JobMessageTest {
         assertEquals(List.of(), refused.issued(), "a refused done");
     }
 
+    @Test
+    void aJobIssuedIncidentIsNoMessageAndNotIssuedAndTheRetryThatMakesItWaitingWritesIt() throws Exception {
+        Walk walk = new Walk(Step.task("Check", "check", 3, Duration.ofSeconds(10)).with(
+                List.of(new Step.Parameter("i", "${a > 1}")), List.of()), Step.end("End"));
+        Decision start = walk.start("");
+        assertEquals(List.of(), start.messages());
+        assertEquals(List.of(), start.issued());
+        assertEquals(List.of(new Decision.Raised("BUS_PARAMETER_NO_VALUE", "3-10-1", "orders", "check")), start.raised());
+        Decision again = walk.operator("retry");
+        assertEquals(List.of(), again.messages());
+        walk.set("a", Walk.number(2));
+        Decision retry = walk.operator("retry");
+        assertEquals(List.of("job.3.check.3-10-1-10"), retry.messages().stream().map(JobMessage::subject).toList());
+        assertEquals(List.of(), retry.issued());
+        // An incident at a gateway, which has no job.
+        Walk gateway = new Walk(Step.gateway("Gate", List.of(Walk.path("p", "End", "${a}")), null), Step.end("End"));
+        Decision stopped = gateway.start("\"a\":" + Walk.yes(false));
+        assertEquals(List.of(new Decision.Raised("BUS_NO_PATH", "3-10-1", "orders", null)), stopped.raised());
+        assertEquals(List.of(), stopped.messages());
+    }
+
     // ---- helpers --------------------------------------------------------------------------------------------------
 
     private static void assertMessage(Decision d, String subject, String id, String record) throws Exception {
@@ -127,7 +137,7 @@ class JobMessageTest {
     }
 
     private static String job(String state, String more) {
-        return "{\"kind\":\"job\",\"id\":\"1-7-1-20\",\"instance\":\"1-7-1\",\"step\":\"Check\",\"type\":\"check.credit\","
+        return "{\"kind\":\"job\",\"id\":\"1-7-1-20\",\"instance\":\"1-7-1\",\"workflow\":\"orders\",\"version\":2,\"step\":\"Check\",\"type\":\"check.credit\","
                 + "\"try\":1,\"triesLeft\":" + (state.equals("INCIDENT") ? 0 : 3) + ",\"state\":\"" + state + "\","
                 + "\"revision\":30,\"data\":{\"order\":{\"type\":\"String\",\"value\":\"ORD-1\"}}"
                 + (state.equals("RETRY_WAITING") ? ",\"wait\":\"PT10S\"" : "") + more + "}";

@@ -37,6 +37,8 @@ public final class Job {
                 && node.path("id").asText().equals(tokens[4])
                 && node.path("instance").asText().equals(tokens[3])
                 && node.path("type").asText().equals(String.join(".", Arrays.copyOfRange(tokens, 5, tokens.length)))
+                && node.path("workflow").isTextual()
+                && node.path("version").isIntegralNumber()
                 && node.path("step").isTextual()
                 && node.path("try").isIntegralNumber() && node.path("try").asLong() >= 1
                 && node.path("triesLeft").isIntegralNumber() && node.path("triesLeft").asLong() >= 0
@@ -67,6 +69,11 @@ public final class Job {
 
     public String type() {
         return node.get("type").asText();
+    }
+
+    /** The data the job was issued with: its instance's, with its task's inputs over it. */
+    JsonNode data() {
+        return node.get("data");
     }
 
     int tryNumber() {

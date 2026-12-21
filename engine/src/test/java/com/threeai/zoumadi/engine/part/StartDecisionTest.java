@@ -103,10 +103,51 @@ class StartDecisionTest {
                 + "T".repeat(100_000) + "\",\"value\":1}}"), LIMITS, "VAL_VARIABLE_TYPE_UNSUPPORTED");
         assertTrue(unknown.get("reason").asText().length() < 200, unknown.get("reason").asText().substring(0, 80));
         StringBuilder every = new StringBuilder("\"data\":{");
-        for (String type : new String[] {"String", "Long", "Double", "Boolean", "Date", "Json", "Bytes"}) {
+        for (String type : new String[] {"String", "Long", "Double", "Boolean", "Date", "Json", "Bytes", "Null"}) {
             every.append('"').append(type).append("\":{\"type\":\"").append(type).append("\",\"value\":null},");
         }
         carriedOut(START, start(every.substring(0, every.length() - 1) + "}"), LIMITS);
+    }
+
+    @Test
+    void check8AValueOutOfItsTypesFormIsRefusedNamingTheItemAndTheForm() throws Exception {
+        String[][] out = {{"String", "1"}, {"Long", "\"1\""}, {"Long", "1.5"}, {"Long", "9223372036854775808"},
+                {"Double", "\"1.5\""}, {"Double", "true"}, {"Boolean", "\"true\""}, {"Boolean", "1"},
+                {"Date", "\"2026-12-15\""}, {"Date", "\"2026-13-15T10:00:00.000+0300\""}, {"Date", "\"2026-02-30T10:00:00.000+0300\""},
+                {"Date", "\"2026-12-15T24:00:00.000+0300\""}, {"Date", "1"},
+                {"Bytes", "\"a\""}, {"Bytes", "\"YW*=\""}, {"Bytes", "\"Y===\""}, {"Bytes", "1"}, {"Null", "1"},
+                {"Null", "\"\""}};
+        for (String[] item : out) {
+            String reason = refused(START, start("\"data\":{\"due\":{\"type\":\"" + item[0] + "\",\"value\":" + item[1]
+                    + "}}"), LIMITS, "VAL_VARIABLE_TYPE_UNSUPPORTED").get("reason").asText();
+            assertTrue(reason.startsWith("The data item due is of type " + item[0] + ", and its value is not "), reason);
+        }
+        assertEquals("The data item due is of type Date, and its value is not a date written as "
+                + "yyyy-MM-dd'T'HH:mm:ss.SSSZ or null", refused(START, start("\"data\":{\"due\":{\"type\":\"Date\","
+                + "\"value\":\"x\"}}"), LIMITS, "VAL_VARIABLE_TYPE_UNSUPPORTED").get("reason").asText());
+        // A name as long as a command holds is cut in the reason.
+        assertTrue(refused(START, start("\"data\":{\"" + "n".repeat(40_000) + "\":{\"type\":\"Long\",\"value\":true}}"),
+                LIMITS, "VAL_VARIABLE_TYPE_UNSUPPORTED").get("reason").asText().length() < 400);
+        String[][] in = {{"String", "\"\""}, {"Long", "-9223372036854775808"}, {"Long", "9223372036854775807"},
+                {"Double", "1"}, {"Double", "1.50"}, {"Boolean", "false"}, {"Date", "\"2026-12-15T10:00:00.000+0300\""},
+                {"Bytes", "\"\""}, {"Bytes", "\"YQ==\""}, {"Bytes", "\"YWI=\""}, {"Bytes", "\"YWJj\""}, {"Json", "1"},
+                {"Json", "[1,{\"a\":null}]"}, {"Json", "\"text\""}, {"Null", "null"}};
+        for (String[] item : in) {
+            carriedOut(START, start("\"data\":{\"a\":{\"type\":\"" + item[0] + "\",\"value\":" + item[1] + "}}"), LIMITS);
+        }
+    }
+
+    @Test
+    void aStartWhoseFirstStepIsAGatewayMovesOnFromItOrIsIncidentAtIt() throws Exception {
+        Step[] steps = {Step.gateway("Gate", List.of(Walk.path("p", "Check", "${a > 1}"), Walk.path("q", "End", null)), "q"),
+                Step.task("Check", "check", 3, Duration.ofSeconds(10)), Step.end("End")};
+        String[][] rows = {{Walk.number(2), "Check none"}, {Walk.number(1), "End complete none"}, {Walk.text("x"),
+                "Gate {\"code\":\"BUS_CONDITION_NO_VALUE\",\"path\":\"p\",\"expression\":\"${a > 1}\"}"}};
+        for (String[] row : rows) {
+            Walk walk = new Walk(steps);
+            walk.start("\"a\":" + row[0]);
+            assertEquals(row[1], walk.at() + " " + Walk.incident(walk.instance()));
+        }
     }
 
     @Test
@@ -167,8 +208,8 @@ class StartDecisionTest {
         assertEquals("Check", instance.get("step").asText());
         assertEquals("ACTIVE", instance.get("state").asText());
         JsonNode job = JSON.readTree(d.records().get(1).data());
-        assertEquals("{\"kind\":\"job\",\"id\":\"1-7-1-7\",\"instance\":\"1-7-1\",\"step\":\"Check\",\"type\":"
-                + "\"check.credit\",\"try\":1,\"triesLeft\":5,\"state\":\"WAITING\",\"revision\":7,\"data\":"
+        assertEquals("{\"kind\":\"job\",\"id\":\"1-7-1-7\",\"instance\":\"1-7-1\",\"workflow\":"
+                + "\"invoice\",\"version\":3,\"step\":\"Check\",\"type\":\"check.credit\",\"try\":1,\"triesLeft\":5,\"state\":\"WAITING\",\"revision\":7,\"data\":"
                 + "{\"amount\":{\"type\":\"Long\",\"value\":5}}}", job.toString());
         // Its job waits on the channel of its type once the decision is stored.
         assertEquals(1, d.messages().size());
@@ -245,7 +286,7 @@ class StartDecisionTest {
     @Test
     void aStartThatPassesEveryCheckMakesTheInstanceWithItsDataAsCarried() throws Exception {
         Decision d = Loaded.decide(1, 7, "cmd.1.start.caller-1.billing.invoice", start(
-                "\"data\":{\"amount\":{\"type\":\"Double\",\"value\":1.10},\"n\":{\"type\":\"Long\",\"value\":123456789012345678901234567890}},"
+                "\"data\":{\"amount\":{\"type\":\"Double\",\"value\":1.10},\"n\":{\"type\":\"Json\",\"value\":123456789012345678901234567890}},"
                         + "\"correlationKey\":\"ORD-1\",\"instance\":\"9-9-9\""), HEAD, LIMITS);
         assertEquals("carried out", d.result());
         assertEquals("rec.1.inst.1-7-1.billing.invoice", d.records().get(0).subject());

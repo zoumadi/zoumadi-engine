@@ -3,6 +3,7 @@
 
 package com.threeai.zoumadi.engine.part;
 
+import com.threeai.zoumadi.engine.workflow.Step;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -30,22 +31,9 @@ class OperatorDecisionTest {
     private static final String INSTANCE_SUBJECT = "rec.1.inst.1-7-1.orders.approval";
     private static final String JOB_SUBJECT = "rec.1.job.1-7-1.1-7-1-20.check.credit";
     /** Every service task gives three tries. */
-    private static final Steps STEPS = new Steps() {
-        @Override
-        public int tries(String workflow, long version, String step) {
-            return 3;
-        }
-
-        @Override
-        public Next next(String workflow, long version, String step) {
-            return new Next("End", Next.What.END, null, 0);
-        }
-
-        @Override
-        public Duration wait(String workflow, long version, String step) {
-            return Duration.ofSeconds(10);
-        }
-    };
+    private static final Version ORDERS = Loaded.version("orders.approval", 2,
+            Step.task("Check", "check.credit", 3, Duration.ofSeconds(10)), Step.end("End"));
+    private static final Steps STEPS = (workflow, version) -> ORDERS;
 
     // ---- retry ----------------------------------------------------------------------------------------------------
 
@@ -264,6 +252,83 @@ class OperatorDecisionTest {
         assertTrue(record(d, 0, INSTANCE_SUBJECT).has("incident"), "the Faulted instance keeps what it was");
     }
 
+    // ---- at a gateway, and at a task's input ---------------------------------------------------------------------
+
+    private static Walk incidentAtAGateway() throws Exception {
+        Walk walk = new Walk(Step.gateway("Gate", List.of(Walk.path("yes", "Check", "${a > 10}"),
+                Walk.path("no", "End", null)), "no"), Step.task("Check", "check", 3, Duration.ofSeconds(10)), Step.end("End"));
+        walk.start("");
+        assertEquals("Gate", walk.at());
+        return walk;
+    }
+
+    @Test
+    void aRetryAtAGatewayWorksItsConditionsOutAgainAndMovesTheInstanceOnOrLeavesItIncident() throws Exception {
+        Walk walk = incidentAtAGateway();
+        String before = Walk.incident(walk.instance());
+        Decision again = walk.operator("retry");
+        assertEquals(before, Walk.incident(walk.instance()), "the same data finds the same incident");
+        assertEquals(List.of(new Decision.Raised("BUS_CONDITION_NO_VALUE", "3-10-1", "orders", null)), again.raised());
+        assertEquals(11, walk.instance().get("revision").asLong());
+        assertEquals(3, again.records().size());
+        walk.set("a", Walk.number(11));
+        Decision taken = walk.operator("retry");
+        assertEquals("Check none", walk.at() + " " + Walk.incident(walk.instance()));
+        assertEquals(List.of("check"), taken.issued());
+        assertEquals("3-10-1-12 WAITING", walk.job().get("id").asText() + " " + walk.job().get("state").asText());
+        walk = incidentAtAGateway();
+        walk.set("a", Walk.number(1));
+        walk.operator("retry");
+        assertEquals("End complete", walk.at());
+    }
+
+    @Test
+    void aLiftLeavesAGatewaysIncidentAndACancelTerminatesItsInstanceWithNoJob() throws Exception {
+        Walk walk = incidentAtAGateway();
+        String incident = Walk.incident(walk.instance());
+        walk.operator("restrict");
+        assertEquals("RES_INSTANCE_RESTRICTED", walk.decide("cmd.3.retry.operator-1", "{\"instance\":\"3-10-1\"}").code());
+        Decision lifted = walk.operator("lift");
+        assertEquals("ACTIVE " + incident, walk.instance().get("state").asText() + " " + Walk.incident(walk.instance()));
+        assertEquals(3, lifted.records().size());
+        Decision cancelled = walk.operator("cancel");
+        assertEquals("TERMINATED", walk.instance().get("state").asText());
+        assertEquals(3, cancelled.records().size(), "the instance, the outcome and the head");
+        // One whose earlier task's job is Done: the cancel leaves that job as it is.
+        Walk later = new Walk(Step.task("Check", "check", 3, Duration.ofSeconds(10)), Step.gateway("Gate",
+                List.of(Walk.path("only", "End", "${a}")), null), Step.end("End"));
+        later.start("");
+        later.done("");
+        assertEquals("Gate", later.at());
+        assertEquals(3, later.operator("cancel").records().size());
+        assertEquals("DONE", later.job().get("state").asText());
+    }
+
+    @Test
+    void aRetryOfAnInputsIncidentWorksTheInputsOutAgainOnTheInstancesData() throws Exception {
+        Walk walk = new Walk(Step.task("Check", "check", 3, Duration.ofSeconds(10)).with(List.of(
+                new Step.Parameter("first", "1"), new Step.Parameter("big", "${a > 10}")), List.of()), Step.end("End"));
+        walk.start("");
+        String before = Walk.incident(walk.job());
+        Decision again = walk.operator("retry");
+        assertEquals(before, Walk.incident(walk.job()));
+        assertEquals("INCIDENT 1 3", walk.job().get("state").asText() + " " + walk.job().get("try") + " "
+                + walk.job().get("triesLeft"));
+        assertEquals(List.of(new Decision.Raised("BUS_PARAMETER_NO_VALUE", "3-10-1", "orders", "check")), again.raised());
+        walk.set("a", Walk.text("x"));
+        walk.operator("retry");
+        assertTrue(walk.job().get("incident").get("reason").asText().endsWith("orders a text and a whole number"),
+                "the cause it finds now");
+        walk.set("a", Walk.number(11));
+        walk.operator("retry");
+        assertEquals("WAITING 2 3 none none", walk.job().get("state").asText() + " " + walk.job().get("try") + " "
+                + walk.job().get("triesLeft") + " " + Walk.incident(walk.job()) + " " + Walk.incident(walk.instance()));
+        assertEquals("{\"a\":" + Walk.number(11) + ",\"first\":" + Walk.text("1") + ",\"big\":" + Walk.yes(true) + "}",
+                walk.job().get("data").toString());
+        walk.done("");
+        assertEquals("End complete", walk.at());
+    }
+
     // ---- helpers --------------------------------------------------------------------------------------------------
 
     private static String instance(String state, String more) {
@@ -272,7 +337,7 @@ class OperatorDecisionTest {
     }
 
     private static String job(String state, int tryNumber, int triesLeft, String more) {
-        return "{\"kind\":\"job\",\"id\":\"1-7-1-20\",\"instance\":\"1-7-1\",\"step\":\"Check\",\"type\":\"check.credit\","
+        return "{\"kind\":\"job\",\"id\":\"1-7-1-20\",\"instance\":\"1-7-1\",\"workflow\":\"orders.approval\",\"version\":2,\"step\":\"Check\",\"type\":\"check.credit\","
                 + "\"try\":" + tryNumber + ",\"triesLeft\":" + triesLeft + ",\"state\":\"" + state + "\",\"revision\":30,"
                 + "\"data\":{\"amount\":{\"type\":\"Long\",\"value\":42}}"
                 + (state.equals("RETRY_WAITING") ? ",\"wait\":\"PT10S\"" : "") + more + "}";

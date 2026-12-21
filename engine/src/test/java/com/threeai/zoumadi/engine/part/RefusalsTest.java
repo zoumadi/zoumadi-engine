@@ -23,7 +23,7 @@ class RefusalsTest {
 
     @Test
     void aFullRoomIsWrittenAgainWithItsCode() {
-        // 10077 with the room in its text, as the probes measured on 2.15.3; a server's or an account's storage, which
+        // 10077 with the room in its text, as the probes measured on 2.15.4; a server's or an account's storage, which
         // were not probed, by their codes.
         for (Object[] refused : List.of(new Object[] {10077, "maximum bytes exceeded"},
                 new Object[] {10077, "maximum messages exceeded"},

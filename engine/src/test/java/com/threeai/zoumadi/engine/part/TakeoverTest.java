@@ -75,7 +75,7 @@ class TakeoverTest {
 
     @BeforeAll
     static void up() {
-        nats = new GenericContainer<>(DockerImageName.parse("nats:2.15.3-alpine")).withCommand("-js")
+        nats = new GenericContainer<>(DockerImageName.parse("nats:2.15.4-alpine")).withCommand("-js")
                 .withExposedPorts(4222).waitingFor(Wait.forLogMessage(".*Server is ready.*", 1));
         nats.start();
     }
@@ -242,7 +242,8 @@ class TakeoverTest {
     private void job(int k, String state) throws Exception {
         String instance = "1-" + k + "-1";
         String id = instance + "-1";
-        byte[] record = ("{\"kind\":\"job\",\"id\":\"" + id + "\",\"instance\":\"" + instance + "\",\"step\":\"Ship\""
+        byte[] record = ("{\"kind\":\"job\",\"id\":\"" + id + "\",\"instance\":\"" + instance
+                + "\",\"workflow\":\"orders\",\"version\":1,\"step\":\"Ship\""
                 + ",\"type\":\"ship\",\"try\":1,\"triesLeft\":3,\"state\":\"" + state + "\",\"revision\":" + k
                 + ",\"data\":{}}").getBytes(StandardCharsets.UTF_8);
         real.jetStream().publish("rec.1.job." + instance + "." + id + ".ship", record);

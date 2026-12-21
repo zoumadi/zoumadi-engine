@@ -9,6 +9,10 @@ package com.threeai.zoumadi.client.internal;
  */
 public final class BrokerCodes {
 
+    /** A status the client gives without the broker's code, as when no server answers yet. */
+    public static final int NONE = io.nats.client.api.Error.NOT_SET;
+    /** {@code JSClusterNotAvailErr}: JetStream system temporarily unavailable. */
+    public static final int CLUSTER_NOT_AVAILABLE = 10008;
     /** {@code JSInsufficientResourcesErr}: insufficient resources. */
     public static final int INSUFFICIENT_RESOURCES = 10023;
     /** {@code JSStorageResourcesExceededErr}: insufficient storage resources available. */
@@ -19,5 +23,13 @@ public final class BrokerCodes {
     public static final int CONSUMER_ALREADY_EXISTS = 10148;
 
     private BrokerCodes() {
+    }
+
+    /**
+     * Whether a refusal is JetStream that cannot answer yet, which is waited for: {@link #CLUSTER_NOT_AVAILABLE} or
+     * {@link #NONE}.
+     */
+    public static boolean notYet(int code) {
+        return code == CLUSTER_NOT_AVAILABLE || code == NONE;
     }
 }

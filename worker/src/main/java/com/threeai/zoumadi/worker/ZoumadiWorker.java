@@ -59,7 +59,7 @@ public final class ZoumadiWorker implements AutoCloseable {
     private static final String JOBS = "JOBS";
     /** How long one pull waits for a job before it asks again. */
     private static final Duration ROUND = Duration.ofSeconds(5);
-    /** How long a reader the broker did not answer waits before it reads again. */
+    /** How long a reader, or a consumer's creation the broker could not answer yet, waits before it asks again. */
     private static final Duration AGAIN = Duration.ofMillis(500);
 
     private final Connection connection;
@@ -90,7 +90,10 @@ public final class ZoumadiWorker implements AutoCloseable {
     /**
      * Serves {@code type}: takes its jobs, at most {@code atOnce} at a time, and gives each one taken to
      * {@code handler}. A job is taken only when one of the {@code atOnce} is free, so no job taken waits here while its
-     * work bound runs.
+     * work bound runs. While the broker cannot answer yet for the type's shared consumer, this waits and asks again.
+     * A creation the worker's grant does not allow is not answered either and is asked again the same way: this then
+     * does not return until the worker is closed, and the connection's error listener is told of the violation each
+     * time; the broker client's default listener logs it.
      *
      * @param workBound the type's work bound, as the deployment gives it to the engines
      */
@@ -102,16 +105,36 @@ public final class ZoumadiWorker implements AutoCloseable {
         if (atOnce < 1) throw new IllegalArgumentException("a type is served at least one job at a time");
         if (handler == null) throw new IllegalArgumentException("a type is served by a handler");
         if (closing) throw new IllegalStateException("the worker is closed");
-        try {
-            connection.jetStreamManagement().createConsumer(JOBS, consumer(type, workBound));
-        } catch (JetStreamApiException e) {
-            // The consumer exists with other settings; it is used as it is.
-            if (e.getApiErrorCode() != BrokerCodes.CONSUMER_ALREADY_EXISTS) throw e;
-        }
+        shared(type, workBound);
         for (int k = 0; k < atOnce; k++) {
             slots.add(Thread.ofVirtual().name("zoumadi-worker-" + k).start(() -> run(type, workBound, handler)));
         }
         return this;
+    }
+
+    /**
+     * Creates {@code type}'s shared consumer, and asks again while the broker cannot answer yet, as one that has just
+     * lost a server may not: the request not answered, or refused as {@link BrokerCodes#notYet}. Any other refusal is
+     * the program's, but that the consumer exists with other settings, which is used as it is.
+     */
+    private void shared(String type, Duration workBound) throws IOException, JetStreamApiException, InterruptedException {
+        while (true) {
+            Exception notYet;
+            try {
+                connection.jetStreamManagement().createConsumer(JOBS, consumer(type, workBound));
+                return;
+            } catch (JetStreamApiException e) {
+                if (e.getApiErrorCode() == BrokerCodes.CONSUMER_ALREADY_EXISTS) return;
+                if (closing || !BrokerCodes.notYet(e.getApiErrorCode())) throw e;
+                notYet = e;
+            } catch (IOException e) {
+                if (closing) throw e;
+                notYet = e;
+            }
+            LOG.log(WARNING, "The broker could not answer yet for the shared consumer of type {0}: {1}", type,
+                    notYet.toString());
+            Thread.sleep(AGAIN.toMillis());
+        }
     }
 
     /** The name of {@code type}'s shared consumer: {@code jobs-} and 24 hexadecimal digits of its digest. */

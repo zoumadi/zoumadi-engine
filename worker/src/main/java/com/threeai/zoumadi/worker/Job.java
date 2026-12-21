@@ -32,6 +32,8 @@ public final class Job {
 
     private final String id;
     private final String instance;
+    private final String workflow;
+    private final int version;
     private final String step;
     private final String type;
     private final int tryNumber;
@@ -49,6 +51,9 @@ public final class Job {
     private Job(JsonNode record, Headers headers, String sender, Reporter reporter) {
         this.id = required(record, "id");
         this.instance = required(record, "instance");
+        this.workflow = required(record, "workflow");
+        this.version = record.path("version").asInt();
+        if (version < 1) throw new IllegalArgumentException("a job names its version");
         this.step = required(record, "step");
         this.type = required(record, "type");
         this.tryNumber = record.path("try").asInt();
@@ -93,6 +98,16 @@ public final class Job {
         return instance;
     }
 
+    /** The workflow of the job's instance. */
+    public String workflow() {
+        return workflow;
+    }
+
+    /** The version of the workflow the job's instance runs. */
+    public int version() {
+        return version;
+    }
+
     /** The step of the instance's workflow the job is for. */
     public String step() {
         return step;
@@ -113,7 +128,10 @@ public final class Job {
         return triesLeft;
     }
 
-    /** The instance's data as it stood when the job was issued: a JSON object of data items. */
+    /**
+     * The instance's data as it stood when the job was issued, with its service task's inputs over it: a JSON object of
+     * data items.
+     */
     public String data() {
         return data;
     }
@@ -153,7 +171,8 @@ public final class Job {
     }
 
     /**
-     * Reports the job done; each item of {@code data} is put into the instance under its name.
+     * Reports the job done; each item of {@code data} is put into the instance under its name, but one named as an input
+     * of the service task, which only an output of the task puts there.
      *
      * @param data a JSON object of data items, each a typed value as {@code api/asyncapi.yaml} gives it
      */

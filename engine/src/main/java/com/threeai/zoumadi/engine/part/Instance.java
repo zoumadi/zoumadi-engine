@@ -82,6 +82,11 @@ final class Instance {
         return node.has("incident");
     }
 
+    /** Whether its step's incident is of one of the task's inputs, worked out when its job was issued or retried. */
+    boolean hasInputIncident() {
+        return hasIncident() && node.get("incident").has("input");
+    }
+
     /** Whether another instance called it, so that it is not a root. */
     boolean called() {
         return node.has("callingInstance");

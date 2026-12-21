@@ -45,7 +45,7 @@ final class Store implements Reads.Last {
 
     /** Keeps the version {@code number} of a workflow of {@code steps}, as part one writes it. */
     void load(String workflow, long number, Step... steps) {
-        put(Version.subject(workflow, number), Version.record(new Workflow(workflow, List.of(steps)), number, 1, "<file/>"));
+        put(Version.subject(workflow, number), Version.record(new Workflow(workflow, Loaded.line(steps)), number, 1, "<file/>"));
     }
 
     /** The latest value under {@code subject}, or null. */

@@ -50,7 +50,8 @@ Open an issue first for anything beyond a small fix, so the approach can be agre
   `client/`, `worker/` and `reactor/`); `make check-licenses` checks it
 - A new dependency needs a licence `make check-licenses` allows: for the libraries a permissive one, for the engine
   one that allows the Business Source License, a commercial licence and AGPL-3.0-only, so no GPL, LGPL or AGPL
-  dependency
+  dependency. A library whose jar holds another project's code needs that project's licence stated in
+  `scripts/check-licenses.sh`, for that library alone; `cibseven-juel` is the one there is
 - Update `CHANGELOG.md` under `## [Unreleased]` for anything user-visible
 - Accept the [contributor licence agreement](CLA.md) when the bot asks, once, on your first pull request
 

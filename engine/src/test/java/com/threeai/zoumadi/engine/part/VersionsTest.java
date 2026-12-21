@@ -3,6 +3,8 @@
 
 package com.threeai.zoumadi.engine.part;
 
+import com.threeai.zoumadi.engine.expression.Value;
+import com.threeai.zoumadi.engine.expression.Node;
 import com.threeai.zoumadi.engine.workflow.Step;
 import com.threeai.zoumadi.engine.workflow.Workflow;
 import org.junit.jupiter.api.Test;
@@ -25,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class VersionsTest {
 
     private static final String SUBJECT = "rec.1.ver.orders.approval.2";
-    private static final byte[] RECORD = Version.record(new Workflow("orders.approval", List.of(
+    private static final byte[] RECORD = Version.record(new Workflow("orders.approval", Loaded.line(
             Step.task("Check", "check.credit", 5, Duration.ofSeconds(30)),
             Step.call("Pay", "billing", Step.Binding.LOAD, 4L),
             Step.task("Ship", "ship", 3, Duration.ofSeconds(10)), Step.end("End"))), 2, 9, "<file/>");
@@ -36,11 +38,14 @@ class VersionsTest {
         assertFalse(versions.knows("orders.approval", 2));
         Version read = versions.of(SUBJECT, RECORD);
         assertTrue(versions.knows("orders.approval", 2));
-        assertEquals(5, versions.tries("orders.approval", 2, "Check"));
-        assertEquals(Duration.ofSeconds(30), versions.wait("orders.approval", 2, "Check"));
-        assertEquals(new Steps.Next("Pay", Steps.Next.What.CALL, null, 0), versions.next("orders.approval", 2, "Check"));
-        assertEquals(new Steps.Next("Ship", Steps.Next.What.TASK, "ship", 3), versions.next("orders.approval", 2, "Pay"));
-        assertEquals(new Steps.Next("End", Steps.Next.What.END, null, 0), versions.next("orders.approval", 2, "Ship"));
+        assertSame(read, versions.version("orders.approval", 2));
+        assertEquals(5, read.at("Check").tries());
+        assertEquals(Duration.ofSeconds(30), read.at("Check").waitTime());
+        assertEquals("Check", read.first().id());
+        assertEquals("Pay", read.after("Check").id());
+        assertEquals("Ship", read.after("Pay").id());
+        assertEquals("End", read.after("Ship").id());
+        assertNull(read.after("End"), "an end leads nowhere");
         // Kept once read: the same record again is not read again.
         assertSame(read, versions.of(SUBJECT, "not read".getBytes(StandardCharsets.UTF_8)));
     }
@@ -48,12 +53,25 @@ class VersionsTest {
     @Test
     void aVersionNotReadOrAStepNotInItIsAnErrorTheDecisionDidNotForesee() {
         Versions versions = new Versions();
-        assertThrows(IllegalStateException.class, () -> versions.tries("orders.approval", 2, "Check"));
-        versions.of(SUBJECT, RECORD);
-        assertThrows(IllegalStateException.class, () -> versions.tries("orders.approval", 2, "Pay"));
-        assertThrows(IllegalStateException.class, () -> versions.next("orders.approval", 2, "End"));
-        assertThrows(IllegalStateException.class, () -> versions.wait("orders.approval", 1, "Check"));
+        assertThrows(IllegalStateException.class, () -> versions.bound("orders.approval", 2));
+        Version read = versions.of(SUBJECT, RECORD);
+        assertSame(read, versions.bound("orders.approval", 2));
+        assertNull(read.at("Other"));
+        assertThrows(IllegalStateException.class, () -> read.node("${other}"));
+        assertThrows(IllegalStateException.class, () -> versions.bound("orders.approval", 1));
         assertNull(versions.of("rec.1.ver.orders.approval.3", RECORD), "a record under another number is not in its form");
         assertFalse(versions.knows("orders.approval", 3));
+    }
+
+    @Test
+    void eachConditionAndParameterIsReadOnceWithItsVersionAndOneOutsideTheLanguageIsNoVersion() {
+        Version version = Loaded.version("orders", 1, Step.gateway("Gate", List.of(Walk.path("p", "Check", "${a > 1}"),
+                Walk.path("q", "End", null)), "q"), Step.task("Check", "check", 3, Duration.ofSeconds(10)).with(
+                List.of(new Step.Parameter("i", "text")), List.of(new Step.Parameter("o", "${a}"))), Step.end("End"));
+        assertSame(version.node("${a > 1}"), version.node("${a > 1}"));
+        assertEquals(new Node.Name("a"), version.node("${a}"));
+        assertEquals(new Node.Constant(Value.text("text")), version.node("text"));
+        assertNull(Loaded.version("orders", 1, Step.gateway("Gate", List.of(Walk.path("p", "End", "${a.b}")), null),
+                Step.end("End")));
     }
 }

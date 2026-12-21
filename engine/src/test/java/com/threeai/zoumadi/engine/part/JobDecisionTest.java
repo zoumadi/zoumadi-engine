@@ -3,6 +3,7 @@
 
 package com.threeai.zoumadi.engine.part;
 
+import com.threeai.zoumadi.engine.workflow.Step;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -30,22 +31,10 @@ class JobDecisionTest {
     private static final String NEXT_JOB_SUBJECT = "rec.1.job.1-7-1.1-7-1-41.ship";
     private static final String REFERENCE = "\"instance\":\"1-7-1\",\"step\":\"Check\",\"job\":\"1-7-1-20\"";
     /** Check, then Ship, a service task of type ship with two tries, then the end. */
-    private static final Steps STEPS = new Steps() {
-        @Override
-        public int tries(String workflow, long version, String step) {
-            return 3;
-        }
-
-        @Override
-        public Next next(String workflow, long version, String step) {
-            return step.equals("Check") ? new Next("Ship", Next.What.TASK, "ship", 2) : new Next("End", Next.What.END, null, 0);
-        }
-
-        @Override
-        public Duration wait(String workflow, long version, String step) {
-            return Duration.ofSeconds(10);
-        }
-    };
+    private static final Version ORDERS = Loaded.version("orders", 2,
+            Step.task("Check", "check.credit", 3, Duration.ofSeconds(10)), Step.task("Ship", "ship", 2, Duration.ofSeconds(10)),
+            Step.end("End"));
+    private static final Steps STEPS = (workflow, version) -> ORDERS;
     private static final List<String> STATES = List.of("WAITING", "IN_PROCESSING", "RETRY_WAITING", "DONE", "INCIDENT",
             "CANCELLED");
 
@@ -417,6 +406,303 @@ class JobDecisionTest {
                 "SYS_FOLD_UNPROCESSABLE", "caller-1");
     }
 
+    // ---- Along the paths -------------------------------------------------------------------------------------------
+
+    private static final Step CHECK = Step.task("Check", "check", 3, Duration.ofSeconds(10));
+    private static final Step MANUAL = Step.task("Manual", "manual", 2, Duration.ofSeconds(10));
+    private static final Step GATE = Step.gateway("Gate", List.of(Walk.path("first", "Manual", "${a > 10}"),
+            Walk.path("second", "Second", "${b}"), Walk.path("other", "End", "${c > 1}")), "other");
+    private static final Step NO_DEFAULT = Step.gateway("Gate", GATE.paths(), null);
+    private static final Step[] SECOND = {MANUAL, Step.end("End"), Step.end("Second")};
+
+    private static Walk gate(Step gate) {
+        return new Walk(CHECK, gate, SECOND[0], SECOND[1], SECOND[2]);
+    }
+
+    @Test
+    void aGatewayTakesThePathOfTheFirstTrueConditionInTheOrderOfTheFileOrTheDefault() throws Exception {
+        String[][] rows = {
+                // The first true one, the rest not worked out: b would give no value.
+                {"\"a\":" + Walk.number(11) + ",\"b\":" + Walk.text("x"), "Manual"},
+                {"\"a\":" + Walk.number(10) + ",\"b\":" + Walk.yes(true), "Second complete"},
+                // Every one false: the default, whose own condition would give no value and is never worked out.
+                {"\"a\":" + Walk.number(10) + ",\"b\":" + Walk.yes(false) + ",\"c\":" + Walk.text("x"), "End complete"}};
+        for (String[] row : rows) {
+            Walk walk = gate(GATE);
+            walk.start("");
+            walk.done(row[0]);
+            assertEquals(row[1], walk.at(), row[0]);
+            assertFalse(walk.instance().has("incident"));
+        }
+        Walk walk = gate(GATE);
+        walk.start("");
+        Decision d = walk.done(rows[0][0]);
+        assertEquals(List.of("rec.3.inst.3-10-1.orders", "rec.3.job.3-10-1.3-10-1-10.check",
+                "rec.3.job.3-10-1.3-10-1-11.manual", "rec.3.out.worker-1.11", "rec.3.head"),
+                d.records().stream().map(Record::subject).toList(), "the gateway is passed in the decision itself");
+    }
+
+    @Test
+    void aGatewayWhoseConditionGivesNoValueBeforeOneIsTrueOrThatHasNoPathLeftIsAnIncidentThere() throws Exception {
+        String missing = "{\"code\":\"BUS_CONDITION_NO_VALUE\",\"path\":\"first\",\"expression\":\"${a > 10}\"}";
+        String notTrueOrFalse = "{\"code\":\"BUS_CONDITION_NO_VALUE\",\"path\":\"second\",\"expression\":\"${b}\"}";
+        String small = "\"a\":" + Walk.number(1);
+        String[][] rows = {
+                {"\"b\":" + Walk.yes(true), missing, "The condition of path first at gateway Gate gave no value: it orders a "
+                        + "missing item and a whole number"},
+                {small + ",\"b\":" + Walk.text("yes"), notTrueOrFalse,
+                        "The condition of path second at gateway Gate gave no value: it gives a text"},
+                {small, notTrueOrFalse, "The condition of path second at gateway Gate gave no value: it gives a missing item"},
+                {small + ",\"b\":{\"type\":\"Boolean\",\"value\":null}", notTrueOrFalse,
+                        "The condition of path second at gateway Gate gave no value: it gives null"}};
+        for (String[] row : rows) {
+            Walk walk = gate(GATE);
+            walk.start("");
+            Decision d = walk.done(row[0]);
+            assertEquals("Gate", walk.at());
+            assertEquals("ACTIVE", walk.instance().get("state").asText());
+            assertEquals(row[1], Walk.incident(walk.instance()));
+            assertEquals(row[2], walk.instance().get("incident").get("reason").asText());
+            assertEquals("DONE", walk.job().get("state").asText(), "the done counted, and the gateway has no job");
+            assertEquals(List.of(), d.issued());
+        }
+        Walk walk = gate(NO_DEFAULT);
+        walk.start("");
+        walk.done(small + ",\"b\":" + Walk.yes(false) + ",\"c\":" + Walk.number(1));
+        assertEquals("Gate {\"code\":\"BUS_NO_PATH\"}", walk.at() + " " + Walk.incident(walk.instance()));
+        assertEquals("Every condition of gateway Gate was false, and it has no default path",
+                walk.instance().get("incident").get("reason").asText());
+    }
+
+    @Test
+    void gatewaysInARowArePassedInOneDecisionAndOneWithOnePathOutTakesIt() throws Exception {
+        Step join = Step.gateway("Join", List.of(Walk.path("on", "Last", null)), null);
+        Step last = Step.gateway("Last", List.of(Walk.path("only", "Manual", "${a > 10}")), null);
+        Step first = Step.gateway("Gate", List.of(Walk.path("p", "Join", "${a > 10}"), Walk.path("q", "Last", null)), "q");
+        Walk walk = new Walk(CHECK, first, join, last, MANUAL, Step.end("End"));
+        walk.start("");
+        Decision d = walk.done("\"a\":" + Walk.number(11));
+        assertEquals("Manual", walk.at());
+        assertEquals(5, d.records().size());
+        // One path out with a condition that is false is no path.
+        walk = new Walk(CHECK, first, join, last, MANUAL, Step.end("End"));
+        walk.start("");
+        walk.done("\"a\":" + Walk.number(1));
+        assertEquals("Last {\"code\":\"BUS_NO_PATH\"}", walk.at() + " " + Walk.incident(walk.instance()));
+        // One path out that is the default is taken, its condition not worked out.
+        walk = new Walk(CHECK, Step.gateway("Gate", List.of(Walk.path("only", "End", "${a}")), "only"), Step.end("End"));
+        walk.start("");
+        walk.done("");
+        assertEquals("End complete", walk.at());
+    }
+
+    @Test
+    void aPathBackToAnEarlierTaskIssuesANewJobWithItsOwnIdentity() throws Exception {
+        Walk walk = new Walk(CHECK, Step.gateway("Gate", List.of(Walk.path("again", "Check", "${again}"),
+                Walk.path("on", "End", null)), "on"), Step.end("End"));
+        walk.start("");
+        assertEquals("3-10-1-10", walk.job().get("id").asText());
+        Decision d = walk.done("\"again\":" + Walk.yes(true));
+        assertEquals("Check", walk.at());
+        assertEquals("3-10-1-11 1 3 WAITING", walk.job().get("id").asText() + " " + walk.job().get("try") + " "
+                + walk.job().get("triesLeft") + " " + walk.job().get("state").asText());
+        assertEquals(List.of("check"), d.issued());
+        assertEquals(5, d.records().size(), "the job done and the job issued are two records");
+        walk.done("\"again\":" + Walk.yes(false));
+        assertEquals("End complete", walk.at());
+    }
+
+    // ---- Inputs and outputs ------------------------------------------------------------------------------------------
+
+    private static Step.Parameter parameter(String name, String body) {
+        return new Step.Parameter(name, body);
+    }
+
+    @Test
+    void aJobNamesItsWorkflowAndVersionAndCarriesItsInputsOverItsInstancesData() throws Exception {
+        Walk walk = new Walk(CHECK.with(List.of(parameter("a", "${b}"), parameter("b", "fixed"), parameter("seen", "${a}"),
+                parameter("seen", "${b > 1}"), parameter("none", ""), parameter("lost", "${missing}")), List.of()),
+                Step.end("End"));
+        walk.start("\"a\":" + Walk.number(1) + ",\"b\":" + Walk.number(2) + ",\"c\":" + Walk.text("c"));
+        assertEquals("orders 1", walk.job().get("workflow").asText() + " " + walk.job().get("version"));
+        // Each is worked out on the instance's data, not on the inputs before it; a later one of a name wins.
+        assertEquals("{\"a\":" + Walk.number(2) + ",\"b\":" + Walk.text("fixed") + ",\"c\":" + Walk.text("c") + ",\"seen\":"
+                + Walk.yes(true) + ",\"none\":{\"type\":\"Null\",\"value\":null},\"lost\":{\"type\":\"Null\",\"value\":null}}",
+                walk.job().get("data").toString());
+        assertEquals("{\"a\":" + Walk.number(1) + ",\"b\":" + Walk.number(2) + ",\"c\":" + Walk.text("c") + "}",
+                walk.instance().get("data").toString(), "the instance's data stays its own");
+    }
+
+    @Test
+    void aJobWhoseInputGivesNoValueIsIssuedIncidentAndTheInstanceWithIt() throws Exception {
+        Walk walk = new Walk(CHECK.with(List.of(parameter("first", "1"), parameter("big", "${a > 10}"), parameter("last", "2")),
+                List.of()), Step.end("End"));
+        Decision d = walk.start("\"a\":" + Walk.text("x"));
+        String cause = "{\"code\":\"BUS_PARAMETER_NO_VALUE\",\"input\":\"big\",\"expression\":\"${a > 10}\"";
+        assertEquals(cause + ",\"job\":\"3-10-1-10\"}", Walk.incident(walk.instance()));
+        assertEquals(cause + "}", Walk.incident(walk.job()));
+        assertEquals("The input big of step Check gave no value: it orders a text and a whole number",
+                walk.job().get("incident").get("reason").asText());
+        assertEquals("INCIDENT 1 3", walk.job().get("state").asText() + " " + walk.job().get("try") + " "
+                + walk.job().get("triesLeft"));
+        assertEquals("{\"a\":" + Walk.text("x") + ",\"first\":" + Walk.text("1") + "}", walk.job().get("data").toString(),
+                "the inputs before it over the instance's data");
+        assertEquals(4, d.records().size());
+        assertEquals("ACTIVE", walk.instance().get("state").asText());
+    }
+
+    @Test
+    void aJobWhoseInputTakesItsDataOverTheInstanceLimitIsIssuedIncident() throws Exception {
+        Step task = CHECK.with(List.of(parameter("one", "${a}"), parameter("two", "${a}")), List.of());
+        String data = "\"a\":" + Walk.text("x".repeat(100));
+        int item = Walk.text("x".repeat(100)).length();
+        // The data as the engine writes it: {"a":<item>,"one":<item>,"two":<item>}.
+        int size = 2 + 4 + item + 1 + 6 + item + 1 + 6 + item;
+        Walk within = new Walk(Decision.Limits.of(256 * 1024, size, 2048, 255, 1024 * 1024), task, Step.end("End"));
+        within.start(data);
+        assertEquals("WAITING", within.job().get("state").asText());
+        assertEquals(size, within.job().get("data").toString().length());
+        Walk over = new Walk(Decision.Limits.of(256 * 1024, size - 1, 2048, 255, 1024 * 1024), task, Step.end("End"));
+        over.start(data);
+        assertEquals("{\"code\":\"VAL_VARIABLE_MAP_TOO_LARGE\",\"input\":\"two\"}", Walk.incident(over.job()));
+        assertEquals("The input two of step Check would take its job's data over the instance limit of " + (size - 1)
+                + " bytes", over.instance().get("incident").get("reason").asText());
+        assertTrue(over.job().get("data").has("one") && !over.job().get("data").has("two"));
+    }
+
+    @Test
+    void aDonesOutputsAreWrittenOverItsResultWorkedOutOnTheResultThenTheInputsThenTheInstance() throws Exception {
+        Step task = CHECK.with(List.of(parameter("in", "${a}"), parameter("both", "input"), parameter("kept", "input")),
+                List.of(parameter("fromResult", "${r}"), parameter("fromInput", "${kept}"), parameter("fromInstance", "${a}"),
+                        parameter("both", "${both}"), parameter("r", "${a > 1}"), parameter("again", "${r}"),
+                        parameter("again", "last")));
+        Walk walk = new Walk(task, Step.end("End"));
+        walk.start("\"a\":" + Walk.number(2) + ",\"kept\":" + Walk.text("instance"));
+        walk.done("\"r\":" + Walk.number(7) + ",\"both\":" + Walk.text("result") + ",\"in\":" + Walk.text("result"));
+        JsonNode data = walk.instance().get("data");
+        assertEquals(Walk.number(7), data.get("fromResult").toString());
+        assertEquals(Walk.text("input"), data.get("fromInput").toString(), "an input before the instance's item of its name");
+        assertEquals(Walk.number(2), data.get("fromInstance").toString());
+        assertEquals(Walk.text("result"), data.get("both").toString(), "a result item under an input's name, by an output");
+        assertEquals(Walk.yes(true), data.get("r").toString(), "an output over the result's item of its name");
+        assertEquals(Walk.text("last"), data.get("again").toString(), "a later output of a name");
+        assertFalse(data.has("in"), "a result item under an input's name is not the instance's");
+        assertEquals(Walk.text("instance"), data.get("kept").toString(), "nor is an input");
+        assertEquals("End complete", walk.at());
+    }
+
+    @Test
+    void anOutputThatGivesNoValueIsAnIncidentAndNothingOfTheResultIsWritten() throws Exception {
+        Walk walk = new Walk(Decision.Limits.of(256 * 1024, 200, 2048, 255, 1024 * 1024),
+                CHECK.with(List.of(), List.of(parameter("ok", "1"), parameter("bad", "${r && a}"))), Step.end("End"));
+        walk.start("\"a\":" + Walk.number(2));
+        // Its data would be over the instance limit too, which is then not checked.
+        Decision d = walk.done("\"r\":" + Walk.yes(true) + ",\"more\":" + Walk.text("x".repeat(300)));
+        String cause = "{\"code\":\"BUS_PARAMETER_NO_VALUE\",\"output\":\"bad\",\"expression\":\"${r && a}\"";
+        assertEquals(cause + ",\"job\":\"3-10-1-10\"}", Walk.incident(walk.instance()));
+        assertEquals(cause + "}", Walk.incident(walk.job()));
+        assertEquals("{\"a\":" + Walk.number(2) + "}", walk.instance().get("data").toString());
+        assertEquals("INCIDENT 1 3", walk.job().get("state").asText() + " " + walk.job().get("try") + " "
+                + walk.job().get("triesLeft"));
+        assertEquals(List.of(new Decision.Raised("BUS_PARAMETER_NO_VALUE", "3-10-1", "orders", "check")), d.raised());
+        // A retry gives the job to a worker again, on a new try.
+        walk.operator("retry");
+        assertEquals("WAITING 2 3", walk.job().get("state").asText() + " " + walk.job().get("try") + " "
+                + walk.job().get("triesLeft"));
+        walk.done("\"r\":" + Walk.yes(false));
+        assertEquals("End complete", walk.at());
+        // Outputs that give values are within the instance limit with the result, or the done is refused.
+        Walk large = new Walk(Decision.Limits.of(256 * 1024, 200, 2048, 255, 1024 * 1024),
+                CHECK.with(List.of(), List.of(parameter("copy", "${r}"))), Step.end("End"));
+        large.start("");
+        assertEquals("VAL_VARIABLE_MAP_TOO_LARGE", large.refusable("\"r\":" + Walk.text("x".repeat(90))).code());
+    }
+
+    @Test
+    void manyInputsOfOneNameAndOneLargeItemAreWorkedOutInTimeWithTheirNumber() throws Exception {
+        // The item is measured once, not at each input: 20,000 times 240,000 characters would be 4.8 GB.
+        List<Step.Parameter> inputs = new java.util.ArrayList<>();
+        for (int k = 0; k < 20_000; k++) inputs.add(parameter("same", k % 2 == 0 ? "${a}" : "short"));
+        inputs.add(parameter("same", "${b}"));
+        String a = Walk.text("x".repeat(240_000));
+        Walk walk = new Walk(Decision.Limits.of(256 * 1024, 512 * 1024, 2048, 255, 1024 * 1024),
+                CHECK.with(inputs, List.of()), Step.end("End"));
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> walk.start("\"a\":" + a + ",\"b\":" + Walk.number(1)));
+        assertEquals("{\"a\":" + a + ",\"b\":" + Walk.number(1) + ",\"same\":" + Walk.number(1) + "}",
+                walk.job().get("data").toString());
+    }
+
+    @Test
+    void theInstancesDataIsHeldToItsLimitAsTheEngineWritesIt() throws Exception {
+        for (String data : List.of("", "\"a\":" + Walk.number(1), "\"a\\\"ü\":" + Walk.text("ü\\n") + ",\"b\":"
+                + "{\"type\":\"Json\",\"value\":{\"x\":[1.50,null]}}")) {
+            int size = ("{" + data + "}").getBytes(StandardCharsets.UTF_8).length;
+            for (int limit : new int[] {size, size - 1}) {
+                Walk walk = new Walk(Decision.Limits.of(256 * 1024, limit, 2048, 255, 1024 * 1024), CHECK, Step.end("End"));
+                Decision d = walk.decide("cmd.3.start.caller-1.orders", "{\"requestId\":\"r\",\"data\":{" + data + "}}");
+                assertEquals(limit == size ? null : "VAL_VARIABLE_MAP_TOO_LARGE", d.code(), data);
+            }
+        }
+    }
+
+    @Test
+    void manyOutputsOfOneLargeItemAreRefusedForTheInstanceLimitWithoutBeingWrittenOut() throws Exception {
+        // Written out, the data would be 3 GB, more than one array holds: it is measured only up to the limit.
+        List<Step.Parameter> outputs = new java.util.ArrayList<>();
+        for (int k = 0; k < 12_000; k++) outputs.add(parameter("o" + k, "${r}"));
+        Walk walk = new Walk(CHECK.with(List.of(), outputs), Step.end("End"));
+        walk.start("");
+        assertEquals("VAL_VARIABLE_MAP_TOO_LARGE", walk.refusable("\"r\":" + Walk.text("x".repeat(250_000))).code());
+        assertEquals("WAITING", walk.job().get("state").asText());
+    }
+
+    @Test
+    void aValueThatReadsAsAnExpressionIsCarriedAsTheTextItIsAndNeverWorkedOut() throws Exception {
+        // Only a workflow's text is an expression. Were one of these values worked out, it would give the item secret, or
+        // true, and the gateway's first path would be taken or its condition give no value.
+        for (String text : List.of("${secret}", "#{secret}", "${secret == 'hidden'}", "${a}")) {
+            Step task = CHECK.with(List.of(parameter("in", "${a}")), List.of(parameter("out", "${r}")));
+            Step gate = Step.gateway("Gate", List.of(Walk.path("hit", "Manual", "${a == secret || out == secret}"),
+                    Walk.path("rest", "End", null)), "rest");
+            Walk walk = new Walk(task, gate, SECOND[0], SECOND[1], SECOND[2]);
+            walk.start("\"a\":" + Walk.text(text) + ",\"secret\":" + Walk.text("hidden"));
+            assertEquals(Walk.text(text), walk.job().get("data").get("in").toString(), "an input copies the text");
+            walk.done("\"r\":" + Walk.text(text));
+            assertEquals(Walk.text(text), walk.instance().get("data").get("out").toString(), "an output copies the text");
+            assertEquals("End complete", walk.at(), text);
+            assertFalse(walk.instance().has("incident"), text);
+        }
+    }
+
+    @Test
+    void aConditionAsLargeAsALoadHoldsOnTextsAsLargeAsAnInstanceHoldsIsWorkedOutInTimeWithTheirSizes() throws Exception {
+        // 16,384 comparisons of two equal texts of 250,000 characters, every one true, so every one is worked out: each
+        // reads its two texts once and copies neither. The condition fits a load of the command limit, and the two
+        // texts an instance of the instance limit.
+        String condition = "a==b";
+        for (int k = 0; k < 14; k++) condition = "(" + condition + ")&&(" + condition + ")";
+        Step gate = Step.gateway("Gate", List.of(Walk.path("all", "Manual", "${" + condition + "}"),
+                Walk.path("rest", "End", null)), "rest");
+        Walk walk = new Walk(Decision.Limits.of(256 * 1024, 512 * 1024, 2048, 255, 1024 * 1024), CHECK, gate, SECOND[0],
+                SECOND[1], SECOND[2]);
+        assertTrue(condition.length() < 256 * 1024);
+        walk.start("\"a\":" + Walk.text("x".repeat(250_000)));
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> walk.done("\"b\":" + Walk.text("x".repeat(250_000))));
+        assertEquals("Manual", walk.at());
+    }
+
+    @Test
+    void aDonesValuesAreInTheirTypesForms() throws Exception {
+        Walk walk = new Walk(CHECK, Step.end("End"));
+        walk.start("");
+        Decision d = walk.refusable("\"when\":{\"type\":\"Date\",\"value\":\"tomorrow\"}");
+        assertEquals("VAL_VARIABLE_TYPE_UNSUPPORTED", d.code());
+        walk.done("\"none\":{\"type\":\"Null\",\"value\":null}");
+        assertEquals("{\"none\":{\"type\":\"Null\",\"value\":null}}", walk.instance().get("data").toString());
+    }
+
     // ---- helpers --------------------------------------------------------------------------------------------------
 
     private static void assertFailure(int triesLeft, String asks, String state, int left) throws Exception {
@@ -450,7 +736,7 @@ class JobDecisionTest {
     }
 
     private static String job(String state, int tryNumber, int triesLeft) {
-        return "{\"kind\":\"job\",\"id\":\"1-7-1-20\",\"instance\":\"1-7-1\",\"step\":\"Check\",\"type\":\"check.credit\","
+        return "{\"kind\":\"job\",\"id\":\"1-7-1-20\",\"instance\":\"1-7-1\",\"workflow\":\"orders\",\"version\":2,\"step\":\"Check\",\"type\":\"check.credit\","
                 + "\"try\":" + tryNumber + ",\"triesLeft\":" + triesLeft + ",\"state\":\"" + state + "\",\"revision\":30,"
                 + "\"data\":{\"amount\":{\"type\":\"Long\",\"value\":42}}"
                 + (state.equals("RETRY_WAITING") ? ",\"wait\":\"PT10S\"" : "") + "}";

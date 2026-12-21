@@ -60,6 +60,8 @@ class JobFormTest {
         Job job = example();
         assertEquals("3-17-1-17", job.id());
         assertEquals("3-17-1", job.instance());
+        assertEquals("orders.approval", job.workflow());
+        assertEquals(2, job.version());
         assertEquals("CheckCredit", job.step());
         assertEquals("check.credit", job.type());
         assertEquals(1, job.tryNumber());
@@ -134,6 +136,20 @@ class JobFormTest {
             assertThrows(IllegalArgumentException.class, () -> ZoumadiWorker.typeName(type), type);
         }
         ZoumadiWorker.typeName("check.credit-v_2");
+    }
+
+    @Test
+    void aJobsDataIsGivenAsItWasWrittenANullWithNoTypeAmongItAndAJobWithNoWorkflowOrVersionIsNone() {
+        String form = "{\"kind\":\"job\",\"id\":\"3-17-1-17\",\"instance\":\"3-17-1\",\"workflow\":\"orders\",\"version\":12,"
+                + "\"step\":\"Check\",\"type\":\"check\",\"try\":1,\"triesLeft\":3,\"state\":\"WAITING\",\"revision\":17,\"data\":"
+                + "{\"none\":{\"type\":\"Null\",\"value\":null},\"amount\":{\"type\":\"Double\",\"value\":1.50}}}";
+        Job job = Job.read(form.getBytes(StandardCharsets.UTF_8), null, "worker-1", recording);
+        assertEquals(12, job.version());
+        assertEquals("{\"none\":{\"type\":\"Null\",\"value\":null},\"amount\":{\"type\":\"Double\",\"value\":1.50}}", job.data());
+        for (String part : new String[] {"\"workflow\":\"orders\",", "\"version\":12,"}) {
+            assertThrows(IllegalArgumentException.class, () -> Job.read(form.replace(part, "")
+                    .getBytes(StandardCharsets.UTF_8), null, "worker-1", recording), part);
+        }
     }
 
     private Job example() throws Exception {

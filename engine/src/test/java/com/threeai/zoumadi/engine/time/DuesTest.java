@@ -96,7 +96,7 @@ class DuesTest {
 
     private static byte[] job(String id, String type, String state, long revision, String more) {
         return ("{\"kind\":\"job\",\"id\":\"" + id + "\",\"instance\":\"" + id.substring(0, id.lastIndexOf('-'))
-                + "\",\"step\":\"Check\",\"type\":\"" + type
+                + "\",\"workflow\":\"orders\",\"version\":1,\"step\":\"Check\",\"type\":\"" + type
                 + "\",\"try\":1,\"triesLeft\":3,\"state\":\"" + state + "\",\"revision\":" + revision + ",\"data\":{}"
                 + more + "}").getBytes(StandardCharsets.UTF_8);
     }

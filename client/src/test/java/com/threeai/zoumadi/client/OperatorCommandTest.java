@@ -137,9 +137,27 @@ class OperatorCommandTest {
             }
         }
         assertEquals(new Instance.Incident("BUS_RETRIES_EXHAUSTED", "The failure spent the last try of step CheckCredit",
-                "3-17-1-17", "The credit service did not answer", null, null), atIncident.incident());
+                "3-17-1-17", "The credit service did not answer", null, null, null, null, null, null), atIncident.incident());
         assertEquals("SYS_FOLD_UNPROCESSABLE", faulted.fault().code());
         assertEquals("FAULTED", faulted.state());
+    }
+
+    @Test
+    void anExpressionsIncidentReadsItsPathOrItsParameterAndItsExpression() {
+        String record = "{\"kind\":\"instance\",\"id\":\"3-17-1\",\"workflow\":\"orders\",\"version\":2,\"step\":\"Check\","
+                + "\"state\":\"ACTIVE\",\"revision\":17,\"data\":{\"none\":{\"type\":\"Null\",\"value\":null}},\"incident\":{"
+                + "\"code\":\"C\",\"reason\":\"r\",";
+        String[][] causes = {{"\"path\":\"toManual\",\"expression\":\"${amount > 1000}\"", null, "toManual", null, null,
+                "${amount > 1000}"},
+                {"\"job\":\"3-17-1-17\",\"input\":\"limit\",\"expression\":\"${!a}\"", "3-17-1-17", null, "limit", null, "${!a}"},
+                {"\"job\":\"3-17-1-17\",\"input\":\"limit\"", "3-17-1-17", null, "limit", null, null},
+                {"\"job\":\"3-17-1-17\",\"output\":\"total\",\"expression\":\"${!a}\"", "3-17-1-17", null, null, "total", "${!a}"}};
+        for (String[] c : causes) {
+            byte[] read = (record + c[0] + "}}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            Instance instance = Instance.read(read);
+            assertEquals(new Instance.Incident("C", "r", c[1], null, null, null, c[2], c[3], c[4], c[5]), instance.incident());
+            assertEquals("{\"none\":{\"type\":\"Null\",\"value\":null}}", instance.data());
+        }
     }
 
     private static byte[] headers(Request request) throws Exception {

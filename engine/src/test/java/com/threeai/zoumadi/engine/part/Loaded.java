@@ -18,10 +18,20 @@ final class Loaded {
     private Loaded() {
     }
 
+    /** The steps, each task and each call that says nothing of where it leads leading to the one after it. */
+    static List<Step> line(Step... steps) {
+        List<Step> line = new java.util.ArrayList<>();
+        for (int k = 0; k < steps.length; k++) {
+            boolean leads = steps[k].what() == Step.What.TASK || steps[k].what() == Step.What.CALL;
+            line.add(leads && steps[k].next() == null ? steps[k].to(steps[k + 1].id()) : steps[k]);
+        }
+        return line;
+    }
+
     /** The version {@code number} of {@code workflow}, with {@code steps}, read back from its record. */
     static Version version(String workflow, long number, Step... steps) {
         return Version.read(Version.subject(workflow, number),
-                Version.record(new Workflow(workflow, List.of(steps)), number, 1, "<file/>"));
+                Version.record(new Workflow(workflow, line(steps)), number, 1, "<file/>"));
     }
 
     /** A version whose instances stand first at the task {@code Check} of job type {@code check}, then end. */

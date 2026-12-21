@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.threeai.zoumadi.client.Outcome;
 import io.nats.client.Connection;
+import io.nats.client.ErrorListener;
 import io.nats.client.JetStreamSubscription;
 import io.nats.client.Message;
 import io.nats.client.Nats;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.utility.DockerImageName;
 
 import java.nio.charset.StandardCharsets;
@@ -36,6 +38,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -61,7 +64,7 @@ class WorkerLoopTest {
 
     @BeforeAll
     static void up() {
-        nats = new GenericContainer<>(DockerImageName.parse("nats:2.15.3-alpine")).withCommand("-js")
+        nats = new GenericContainer<>(DockerImageName.parse("nats:2.15.4-alpine")).withCommand("-js")
                 .withExposedPorts(4222).waitingFor(Wait.forLogMessage(".*Server is ready.*", 1));
         nats.start();
     }
@@ -165,6 +168,140 @@ class WorkerLoopTest {
     }
 
     /**
+     * A broker that does not answer the creation of a type's shared consumer within the connection's wait, as one that
+     * has just lost a server may not: the library asks again, the type is served once the
+     * broker answers, and the program is given no missing answer. The server is held for three waits, then let go.
+     */
+    @Test
+    void aTypeIsServedOnceTheBrokerAnswersTheCreationOfItsSharedConsumer() throws Exception {
+        List<String> handled = new CopyOnWriteArrayList<>();
+        Duration wait = Duration.ofSeconds(1);
+        try (ZoumadiWorker worker = ZoumadiWorker.connect(options().connectionTimeout(wait), "worker-1")) {
+            nats.getDockerClient().pauseContainerCmd(nats.getContainerId()).exec();
+            Thread answering = Thread.ofVirtual().start(() -> {
+                try {
+                    Thread.sleep(wait.toMillis() * 3);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    nats.getDockerClient().unpauseContainerCmd(nats.getContainerId()).exec();
+                }
+            });
+            try {
+                worker.serve(TYPE, Duration.ofSeconds(30), 1, job -> handled.add(job.id()));
+            } finally {
+                answering.join();
+            }
+            write("1-11-1-11", 11);
+            until(() -> handled.size() == 1);
+        }
+        assertEquals(List.of("1-11-1-11"), handled);
+    }
+
+    /**
+     * A broker that cannot answer yet, in the forms the client gives it: nothing answers the creation of a type's shared
+     * consumer, then the answer is that JetStream is temporarily unavailable (10008), then a status without the broker's
+     * code, then the consumer is created. A NATS server without JetStream stands for the broker, and a test connection
+     * answers in JetStream's place, a while after the worker began to serve. The library asks again each time, and the
+     * program is given none of them.
+     */
+    @Test
+    void aTypeIsServedOnceABrokerThatCouldNotAnswerYetCreatesItsSharedConsumer() throws Exception {
+        List<String> answered = new CopyOnWriteArrayList<>();
+        try (GenericContainer<?> plain = new GenericContainer<>(DockerImageName.parse("nats:2.15.4-alpine"))
+                .withExposedPorts(4222).waitingFor(Wait.forLogMessage(".*Server is ready.*", 1))) {
+            plain.start();
+            String url = "nats://" + plain.getHost() + ":" + plain.getMappedPort(4222);
+            try (Connection jetStream = Nats.connect(url);
+                    ZoumadiWorker worker = ZoumadiWorker.connect(new Options.Builder().server(url)
+                            .connectionTimeout(Duration.ofSeconds(1)), "worker-1")) {
+                String created = "{\"type\":\"io.nats.jetstream.api.v1.consumer_create_response\",\"stream_name\":\"JOBS\","
+                        + "\"name\":\"" + ZoumadiWorker.consumerName(TYPE) + "\",\"created\":\"2026-12-20T00:00:00Z\","
+                        + "\"config\":{\"durable_name\":\"" + ZoumadiWorker.consumerName(TYPE) + "\","
+                        + "\"ack_policy\":\"explicit\",\"deliver_policy\":\"all\"},"
+                        + "\"delivered\":{\"consumer_seq\":0,\"stream_seq\":0},"
+                        + "\"ack_floor\":{\"consumer_seq\":0,\"stream_seq\":0},"
+                        + "\"num_ack_pending\":0,\"num_redelivered\":0,\"num_waiting\":0,\"num_pending\":0}";
+                String notYet = "{\"type\":\"io.nats.jetstream.api.v1.consumer_create_response\",\"error\":{\"code\":503,"
+                        + "\"err_code\":10008,\"description\":\"JetStream system temporarily unavailable\"}}";
+                String noCode = "{\"type\":\"io.nats.jetstream.api.v1.consumer_create_response\",\"error\":{\"code\":503,"
+                        + "\"description\":\"no code\"}}";
+                Thread answering = Thread.ofVirtual().start(() -> {
+                    try {
+                        Thread.sleep(2000);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    jetStream.createDispatcher(m -> {
+                        String answer = answered.isEmpty() ? notYet : answered.size() == 1 ? noCode : created;
+                        answered.add(answer == notYet ? "10008" : answer == noCode ? "no code" : "created");
+                        jetStream.publish(m.getReplyTo(), answer.getBytes(StandardCharsets.UTF_8));
+                    }).subscribe("$JS.API.CONSUMER.CREATE.JOBS.>");
+                });
+                try {
+                    worker.serve(TYPE, Duration.ofSeconds(30), 1, job -> { });
+                } finally {
+                    answering.join();
+                }
+            }
+        }
+        assertEquals(List.of("10008", "no code", "created"), answered);
+    }
+
+    /**
+     * A worker whose grant does not allow the creation of a type's shared consumer: the broker does not answer the
+     * creation and tells the connection of the violation. The library asks again each wait and logs it each time, the
+     * program's listener hears the violation, and {@code serve} does not return until the worker is closed.
+     */
+    @Test
+    void aCreationTheWorkersGrantDoesNotAllowIsAskedAgainUntilTheWorkerIsClosed() throws Exception {
+        String grant = "jetstream {}\nauthorization { users = [ { user: w, password: p, permissions: { publish: { deny: "
+                + "[\"$JS.API.CONSUMER.CREATE.>\", \"$JS.API.CONSUMER.DURABLE.CREATE.>\"] } } } ] }\n";
+        List<String> lines = new CopyOnWriteArrayList<>();
+        List<String> heard = new CopyOnWriteArrayList<>();
+        AtomicReference<Object> end = new AtomicReference<>("still asking");
+        java.util.logging.Logger log = java.util.logging.Logger.getLogger(ZoumadiWorker.class.getName());
+        java.util.logging.Handler capture = capturing(lines);
+        log.addHandler(capture);
+        try (GenericContainer<?> granted = new GenericContainer<>(DockerImageName.parse("nats:2.15.4-alpine"))
+                .withCopyToContainer(Transferable.of(grant), "/tmp/grant.conf").withCommand("-c", "/tmp/grant.conf")
+                .withExposedPorts(4222).waitingFor(Wait.forLogMessage(".*Server is ready.*", 1))) {
+            granted.start();
+            ZoumadiWorker worker = ZoumadiWorker.connect(new Options.Builder()
+                    .server("nats://" + granted.getHost() + ":" + granted.getMappedPort(4222)).userInfo("w", "p")
+                    .connectionTimeout(Duration.ofSeconds(1)).errorListener(new ErrorListener() {
+                        @Override
+                        public void errorOccurred(Connection conn, String error) {
+                            heard.add(error);
+                        }
+                    }), "worker-1");
+            Thread serving = Thread.ofVirtual().start(() -> {
+                try {
+                    worker.serve(TYPE, Duration.ofSeconds(30), 1, job -> { });
+                    end.set("served");
+                } catch (Exception e) {
+                    end.set(e);
+                }
+            });
+            try {
+                until(() -> {
+                    if (!serving.isAlive()) throw new AssertionError("serve ended while the worker was open: " + end.get());
+                    return lines.stream().filter(l -> l.contains("could not answer yet")).count() >= 3;
+                });
+            } finally {
+                worker.close();
+            }
+            assertTrue(serving.join(WAIT), "serve ends once the worker is closed");
+        } finally {
+            log.removeHandler(capture);
+        }
+        assertTrue(end.get() instanceof Exception, "serve gives its program the closing, not a type served: " + end.get());
+        assertTrue(lines.stream().allMatch(l -> l.contains(TYPE)), lines.toString());
+        assertTrue(heard.stream().anyMatch(h -> h.contains("Permissions Violation")
+                && h.contains("$JS.API.CONSUMER.CREATE.JOBS." + ZoumadiWorker.consumerName(TYPE))), heard.toString());
+    }
+
+    /**
      * The library's log lines name types and codes, never a job's or an instance's identity or data: a message that is
      * not a job, a handler that fails after it reported, a failure and a take
      * the broker does not accept, and a take not decided within its work bound, each for a job whose identity and data
@@ -174,22 +311,7 @@ class WorkerLoopTest {
     void theLibrarysLogLinesNameTypesAndCodesAndNoJobsIdentityOrData() throws Exception {
         List<String> lines = new CopyOnWriteArrayList<>();
         java.util.logging.Logger log = java.util.logging.Logger.getLogger(ZoumadiWorker.class.getName());
-        java.util.logging.Handler capture = new java.util.logging.Handler() {
-            private final java.util.logging.Formatter formatter = new java.util.logging.SimpleFormatter();
-
-            @Override
-            public void publish(java.util.logging.LogRecord r) {
-                lines.add(formatter.formatMessage(r));
-            }
-
-            @Override
-            public void flush() {
-            }
-
-            @Override
-            public void close() {
-            }
-        };
+        java.util.logging.Handler capture = capturing(lines);
         log.addHandler(capture);
         String mark = "Qz7Mark";
         String data = "{\"orderId\":{\"type\":\"String\",\"value\":\"" + mark + "\"}}";
@@ -234,6 +356,26 @@ class WorkerLoopTest {
         assertTrue(lines.stream().filter(l -> !l.contains("is not a job")).allMatch(l -> l.contains(TYPE)), lines.toString());
     }
 
+    /** A handler that adds each log line, as it is written out, to {@code lines}. */
+    private static java.util.logging.Handler capturing(List<String> lines) {
+        return new java.util.logging.Handler() {
+            private final java.util.logging.Formatter formatter = new java.util.logging.SimpleFormatter();
+
+            @Override
+            public void publish(java.util.logging.LogRecord r) {
+                lines.add(formatter.formatMessage(r));
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+    }
+
     /** The stand-in for the part processor: each command's outcome under its sender and position. */
     private void decide(JetStreamSubscription commands) {
         Set<String> taken = new HashSet<>();
@@ -271,7 +413,8 @@ class WorkerLoopTest {
     /** As {@link #write(String, long)}, the job carrying {@code data}. */
     private void write(String job, long revision, String data) throws Exception {
         ObjectNode record = JSON.createObjectNode().put("kind", "job").put("id", job)
-                .put("instance", job.substring(0, job.lastIndexOf('-'))).put("step", "CheckCredit").put("type", TYPE)
+                .put("instance", job.substring(0, job.lastIndexOf('-'))).put("workflow", "orders").put("version", 1)
+                .put("step", "CheckCredit").put("type", TYPE)
                 .put("try", 1).put("triesLeft", 3).put("state", "WAITING").put("revision", revision);
         record.set("data", JSON.readTree(data));
         engine.jetStream().publish(NatsMessage.builder().subject("job.1." + TYPE + "." + job)

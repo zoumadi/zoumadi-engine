@@ -3,7 +3,7 @@
 asyncapi: 3.0.0
 info:
   title: Zoumadi wire contract
-  version: 0.1.0
+  version: 0.3.0
   description: |
     Every command and entity on the broker, the channel it is on and its fields. The operations are the engine's:
     what it receives and what it sends.
@@ -621,6 +621,24 @@ components:
               reason: The failure spent the last try of step CheckCredit
               job: '3-17-1-17'
               failureText: The credit service did not answer
+        - name: at a gateway's incident
+          payload:
+            kind: instance
+            id: '3-17-1'
+            workflow: orders.approval
+            version: 2
+            step: Approved
+            state: ACTIVE
+            revision: 52
+            data:
+              orderId: {type: String, value: ORD-1}
+              amount: {type: String, value: '1500'}
+            incident:
+              code: BUS_CONDITION_NO_VALUE
+              reason: >-
+                The condition of path toManual at gateway Approved gave no value: it orders a text and a whole number
+              path: toManual
+              expression: '${amount > 1000}'
         - name: faulted
           payload:
             kind: instance
@@ -654,6 +672,8 @@ components:
             kind: job
             id: '3-17-1-17'
             instance: '3-17-1'
+            workflow: orders.approval
+            version: 2
             step: CheckCredit
             type: check.credit
             try: 1
@@ -667,6 +687,8 @@ components:
             kind: job
             id: '3-17-1-17'
             instance: '3-17-1'
+            workflow: orders.approval
+            version: 2
             step: CheckCredit
             type: check.credit
             try: 1
@@ -681,6 +703,8 @@ components:
             kind: job
             id: '3-17-1-17'
             instance: '3-17-1'
+            workflow: orders.approval
+            version: 2
             step: CheckCredit
             type: check.credit
             try: 1
@@ -693,6 +717,27 @@ components:
               reason: The workflow gives no path for the business error of step CheckCredit
               errorCode: CREDIT_REFUSED
               errorDetail: The score is below the threshold
+        - name: issued incident
+          payload:
+            kind: job
+            id: '3-17-1-41'
+            instance: '3-17-1'
+            workflow: orders.approval
+            version: 2
+            step: Ship
+            type: ship.order
+            try: 1
+            triesLeft: 3
+            state: INCIDENT
+            revision: 41
+            data:
+              orderId: {type: String, value: ORD-1}
+            incident:
+              code: BUS_PARAMETER_NO_VALUE
+              reason: >-
+                The input express of step Ship gave no value: it orders a whole number and a text
+              input: express
+              expression: '${weight > limit}'
     JobOnChannel:
       name: jobOnChannel
       title: Job on its channel
@@ -709,6 +754,8 @@ components:
             kind: job
             id: '3-17-1-17'
             instance: '3-17-1'
+            workflow: orders.approval
+            version: 2
             step: CheckCredit
             type: check.credit
             try: 1
@@ -731,8 +778,35 @@ components:
             load: 9
             bpmn: '<?xml version="1.0" encoding="UTF-8"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:camunda="http://camunda.org/schema/1.0/bpmn" id="d" targetNamespace="urn:example"><bpmn:process id="orders.approval" isExecutable="true"><bpmn:startEvent id="Start"/><bpmn:serviceTask id="CheckCredit" camunda:type="external" camunda:topic="check.credit"/><bpmn:endEvent id="End"/><bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="CheckCredit"/><bpmn:sequenceFlow id="f2" sourceRef="CheckCredit" targetRef="End"/></bpmn:process></bpmn:definitions>'
             steps:
-              - {step: CheckCredit, what: TASK, type: check.credit, tries: 3, wait: PT10S}
+              - {step: CheckCredit, what: TASK, type: check.credit, tries: 3, wait: PT10S, next: End}
               - {step: End, what: END}
+        - name: a gateway and a task's parameters
+          payload:
+            kind: version
+            workflow: orders.review
+            version: 1
+            load: 12
+            bpmn: '<?xml version="1.0" encoding="UTF-8"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:camunda="http://camunda.org/schema/1.0/bpmn" id="d" targetNamespace="urn:example"><bpmn:process id="orders.review" isExecutable="true"><bpmn:startEvent id="Start"/><bpmn:serviceTask id="Review" camunda:type="external" camunda:topic="review.order"><bpmn:extensionElements><camunda:inputOutput><camunda:inputParameter name="id">${orderId}</camunda:inputParameter><camunda:inputParameter name="note"/><camunda:outputParameter name="approved">${verdict == "yes"}</camunda:outputParameter></camunda:inputOutput></bpmn:extensionElements></bpmn:serviceTask><bpmn:exclusiveGateway id="Approved" default="toEnd"/><bpmn:endEvent id="End"/><bpmn:endEvent id="Rejected"/><bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="Review"/><bpmn:sequenceFlow id="f2" sourceRef="Review" targetRef="Approved"/><bpmn:sequenceFlow id="toRejected" sourceRef="Approved" targetRef="Rejected"><bpmn:conditionExpression>${!approved}</bpmn:conditionExpression></bpmn:sequenceFlow><bpmn:sequenceFlow id="toEnd" sourceRef="Approved" targetRef="End"/></bpmn:process></bpmn:definitions>'
+            steps:
+              - step: Review
+                what: TASK
+                type: review.order
+                tries: 3
+                wait: PT10S
+                next: Approved
+                inputs:
+                  - {name: id, body: '${orderId}'}
+                  - {name: note, body: ''}
+                outputs:
+                  - {name: approved, body: '${verdict == "yes"}'}
+              - step: Approved
+                what: GATEWAY
+                paths:
+                  - {path: toRejected, to: Rejected, condition: '${!approved}'}
+                  - {path: toEnd, to: End}
+                default: toEnd
+              - {step: End, what: END}
+              - {step: Rejected, what: END}
     Outcome:
       name: outcome
       title: Command outcome
@@ -761,11 +835,11 @@ components:
             command: 10
             result: REFUSED
             code: VAL_BPMN_DIALECT_VIOLATION
-            reason: The exclusiveGateway Decide of workflow orders.approval is outside what the product runs; remove it
+            reason: The userTask Decide of workflow orders.approval is outside what the product runs; remove it
             refusals:
               - workflow: orders.approval
                 code: VAL_BPMN_DIALECT_VIOLATION
-                reason: The exclusiveGateway Decide of workflow orders.approval is outside what the product runs; remove it
+                reason: The userTask Decide of workflow orders.approval is outside what the product runs; remove it
               - code: VAL_BPMN_PARSE_FAILED
                 reason: The load's file 2 is not BPMN 2.0 the model library reads at line 1; correct the file
     Release:
@@ -1019,7 +1093,9 @@ components:
           x-data-contract: DC-004
         incident:
           $ref: '#/components/schemas/Incident'
-          description: The incident of the step where the instance stands; it names the step's job when the step has one.
+          description: >-
+            The incident of the step where the instance stands; it names the step's job when the step has one. At a
+            gateway it names the path whose condition gave no value, or no path when every condition was false.
           x-data-contract: DC-029
         fault:
           $ref: '#/components/schemas/Fault'
@@ -1035,8 +1111,10 @@ components:
           x-data-contract: DC-031
     Job:
       type: object
-      description: A job carries its wait while it is Retry waiting, and in no other state.
-      required: [kind, id, instance, step, type, try, triesLeft, state, revision, data]
+      description: >-
+        A job carries its wait while it is Retry waiting, and in no other state. A job whose input parameter gave no
+        value, or took its data over the instance limit, is issued Incident and written to no job channel.
+      required: [kind, id, instance, workflow, version, step, type, try, triesLeft, state, revision, data]
       if: {properties: {state: {const: RETRY_WAITING}}}
       then: {required: [wait]}
       else: {not: {required: [wait]}}
@@ -1048,6 +1126,15 @@ components:
         instance:
           $ref: '#/components/schemas/InstanceId'
           x-data-contract: DC-020
+        workflow:
+          $ref: '#/components/schemas/WorkflowName'
+          description: The workflow of the job's instance.
+          x-data-contract: DC-001
+        version:
+          type: integer
+          minimum: 1
+          description: The version of the workflow the job's instance is bound to.
+          x-data-contract: DC-018
         step:
           $ref: '#/components/schemas/StepId'
           x-data-contract: DC-022
@@ -1076,11 +1163,13 @@ components:
           x-data-contract: DC-024
         data:
           $ref: '#/components/schemas/DataMap'
-          description: The instance's data as it stood when the job was issued.
+          description: >-
+            The instance's data as it stood when the job was issued, with its service task's input parameters over
+            it, an input winning over an item of the same name.
           x-data-contract: DC-027
         incident:
           $ref: '#/components/schemas/Incident'
-          description: The job's incident, with the worker's report.
+          description: The job's incident, with the worker's report, or the parameter that gave no value.
           x-data-contract: DC-029
     Version:
       type: object
@@ -1112,29 +1201,56 @@ components:
           type: array
           minItems: 1
           description: >-
-            The workflow reader's form of the file: the steps after the start event in the order of their line, the
-            end event last.
+            The workflow reader's form of the file: first the step the start event leads to, then every other step in
+            the order of the file. Each step names where its paths go.
           items: {$ref: '#/components/schemas/Step'}
           x-data-contract: DC-015
     Step:
       type: object
       description: >-
         A step of a workflow version, as the workflow reader read it from the file: a service task with its job type,
-        tries and wait; a call with the workflow and the version it starts and the data it copies in and out; or the
-        end event.
+        tries, wait and parameters; a call with the workflow and the version it starts and the data it copies in and
+        out; an exclusive gateway with its paths; or an end event. A task and a call name the step they lead to; a
+        gateway its paths; an end event none.
       required: [step, what]
       allOf:
         - if: {properties: {what: {const: TASK}}}
-          then: {required: [type, tries, wait]}
+          then: {required: [type, tries, wait, next]}
         - if: {properties: {what: {const: CALL}}}
-          then: {required: [workflow, binding]}
+          then: {required: [workflow, binding, next]}
+        - if: {properties: {what: {const: GATEWAY}}}
+          then: {required: [paths]}
         - if: {properties: {binding: {enum: [NUMBER, LOAD]}}, required: [binding]}
           then: {required: [version]}
       properties:
         step: {$ref: '#/components/schemas/StepId'}
         what:
           type: string
-          enum: [TASK, CALL, END]
+          enum: [TASK, CALL, GATEWAY, END]
+        next:
+          $ref: '#/components/schemas/StepId'
+          description: The step a task or a call leads to.
+        paths:
+          type: array
+          minItems: 1
+          description: A gateway's paths out, in the order of the file, which is the order its conditions are worked out in.
+          items: {$ref: '#/components/schemas/Path'}
+        default:
+          type: string
+          minLength: 1
+          description: The `id` of the gateway's default path, one of its paths; a condition it has is not worked out.
+        inputs:
+          type: array
+          description: >-
+            A task's `camunda:inputParameter` items, in the order of the file, worked out when its job is issued.
+          items: {$ref: '#/components/schemas/Parameter'}
+          x-data-contract: DC-005
+        outputs:
+          type: array
+          description: >-
+            A task's `camunda:outputParameter` items, in the order of the file, worked out when its done is decided.
+          items: {$ref: '#/components/schemas/Parameter'}
+          x-data-contract: DC-005
         type:
           $ref: '#/components/schemas/JobType'
           description: A task's job type, its `camunda:topic`.
@@ -1179,6 +1295,37 @@ components:
             calling one under its target name.
           items: {$ref: '#/components/schemas/Copy'}
           x-data-contract: DC-005
+    Path:
+      type: object
+      description: >-
+        A path leaving a gateway: its `id`, the step it leads to, and its condition as the workflow wrote it, when it
+        has one. Of a gateway with more than one path out, every path but the default has a condition; a gateway with
+        one path out may give it none.
+      required: [path, to]
+      properties:
+        path: {type: string, minLength: 1}
+        to: {$ref: '#/components/schemas/StepId'}
+        condition:
+          $ref: '#/components/schemas/Expression'
+          x-data-contract: DC-015
+    Parameter:
+      type: object
+      description: >-
+        An input or output parameter: the name of the item it gives, and its body as the workflow wrote it — a constant
+        text, an empty body, which gives the null with no type, or one whole `${...}`.
+      required: [name, body]
+      properties:
+        name: {$ref: '#/components/schemas/DataItemName'}
+        body:
+          type: string
+          x-data-contract: DC-015
+    Expression:
+      type: string
+      minLength: 4
+      description: >-
+        One whole `${...}` in the language of the expressions the product runs, at most 64 levels deep, as the workflow
+        wrote it; the workflow reader checked it at load.
+      pattern: '^\$\{[\s\S]*\}$'
     Copy:
       type: object
       description: One data item a call copies, by its name in the instance it comes from and in the one it goes to.
@@ -1281,7 +1428,9 @@ components:
     # ---- parts of records -------------------------------------------------------------------------------------------
     DataMap:
       type: object
-      description: Data items by name; the engine handles an item by its name only.
+      description: >-
+        Data items by name; the engine handles an item by its name, and reads its value only to work out an expression
+        its workflow writes.
       propertyNames: {$ref: '#/components/schemas/DataItemName'}
       additionalProperties: {$ref: '#/components/schemas/DataValue'}
     DataItemName:
@@ -1291,15 +1440,17 @@ components:
     DataValue:
       type: object
       description: >-
-        A data value as Camunda 7 types it: its type and its value, which may be null. The engine checks
-        the type and carries the value as the same JSON value, numbers exactly, without reading it; the
-        forms below are what a sender writes and a reader of the value relies on. A `Date` is written as Camunda 7
-        writes it, `yyyy-MM-dd'T'HH:mm:ss.SSSZ`; `Bytes` in base64; `Json` as the JSON value itself.
+        A data value as Camunda 7 types it: its type and its value, which may be null; `Null` is the null with no
+        type, its value always null. The engine checks the type and carries the value as the same JSON value, numbers
+        exactly, reading it only to work out an expression its workflow writes; the forms below are what a sender
+        writes and a reader of the value relies on. A `Date` is written as Camunda 7
+        writes it, `yyyy-MM-dd'T'HH:mm:ss.SSSZ`, of a day and an hour there are: 30 February and 24:00 are refused;
+        `Bytes` in base64; `Json` as the JSON value itself.
       required: [type, value]
       properties:
         type:
           type: string
-          enum: [String, Long, Double, Boolean, Date, Json, Bytes]
+          enum: [String, Long, Double, Boolean, Date, Json, Bytes, 'Null']
         value: {}
       allOf:
         - if: {properties: {type: {const: String}}}
@@ -1312,17 +1463,35 @@ components:
           then: {properties: {value: {type: [boolean, 'null']}}}
         - if: {properties: {type: {const: Date}}}
           then: {properties: {value: {type: [string, 'null'], pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}[+-][0-9]{4}$'}}}
+        - if: {properties: {type: {const: 'Null'}}}
+          then: {properties: {value: {type: 'null'}}}
         - if: {properties: {type: {const: Bytes}}}
           then: {properties: {value: {type: [string, 'null'], pattern: '^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$'}}}
     Incident:
       type: object
       description: >-
         Why a step cannot move on by itself, with the worker's report when there is one: its failure text, or its
-        error code and detail.
+        error code and detail. An incident of an expression names the path, the input or the output and the
+        expression; its reason gives the kinds of values the expression met, never a value.
       required: [code, reason]
       properties:
         code: {$ref: '#/components/schemas/Code'}
         reason: {$ref: '#/components/schemas/Reason'}
+        path:
+          type: string
+          minLength: 1
+          description: At a gateway, the `id` of the path whose condition gave no value.
+        input:
+          $ref: '#/components/schemas/DataItemName'
+          description: >-
+            At a service task, the input parameter that gave no value, or whose value took the job's data over the
+            instance limit, when the job was issued or retried.
+        output:
+          $ref: '#/components/schemas/DataItemName'
+          description: At a service task, the output parameter that gave no value when its done was decided.
+        expression:
+          $ref: '#/components/schemas/Expression'
+          description: The condition or parameter that gave no value, as the workflow wrote it.
         job:
           $ref: '#/components/schemas/JobId'
           description: On an instance, the job of its step, when the step has one.
