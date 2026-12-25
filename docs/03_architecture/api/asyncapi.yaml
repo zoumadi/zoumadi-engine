@@ -3,7 +3,7 @@
 asyncapi: 3.0.0
 info:
   title: Zoumadi wire contract
-  version: 0.3.0
+  version: 0.4.0
   description: |
     Every command and entity on the broker, the channel it is on and its fields. The operations are the engine's:
     what it receives and what it sends.
@@ -494,6 +494,8 @@ components:
             try: 1
             errorCode: CREDIT_REFUSED
             errorDetail: The score is below the threshold
+            data:
+              score: {type: Long, value: 410}
     Load:
       name: load
       title: Load
@@ -561,10 +563,11 @@ components:
       name: goOn
       title: Go on
       summary: >-
-        Asks for what one decision does not do: a further call, a further calling instance moved on, or the called
-        instances a cancel's batch did not hold; changes nothing when a later decision has changed the instance it
-        names. A cancel's go on also names the first instance below that the cancel did not end, from which its
-        decision ends the chain without reading the Terminated instance it names.
+        Asks for what one decision does not do: a further call, a further calling instance moved on, the move of a
+        calling instance that stands at the error event that caught, or the called instances a cancel's batch
+        did not hold; changes nothing when a later decision has changed the instance it names. A cancel's go on also
+        names the first instance below that was not ended, from which its decision ends the chain without reading
+        the Terminated instance it names.
       headers: {$ref: '#/components/schemas/GoOnHeaders'}
       payload: {$ref: '#/components/schemas/GoOn'}
       x-message-identity:
@@ -661,6 +664,36 @@ components:
             revision: 17
             data: {}
             callingInstance: '3-17-1'
+        - name: at an error end event's incident
+          payload:
+            kind: instance
+            id: '3-17-2'
+            workflow: orders.shipping
+            version: 1
+            step: NotShipped
+            state: ACTIVE
+            revision: 31
+            data: {}
+            callingInstance: '3-17-1'
+            incident:
+              code: BUS_UNHANDLED_BPMN_ERROR
+              reason: >-
+                The error end event NotShipped gave an error that no error event catches; the calling instance 3-17-1 was
+                not asked: it is Restricted
+              errorCode: SHIPPING_REFUSED
+              notAsked: '3-17-1'
+        - name: at the error event that caught
+          payload:
+            kind: instance
+            id: '3-17-1'
+            workflow: orders.approval
+            version: 2
+            step: ShippingRefused
+            state: ACTIVE
+            revision: 31
+            data:
+              orderId: {type: String, value: ORD-1}
+              refusal: {type: String, value: SHIPPING_REFUSED}
     Job:
       name: job
       title: Job
@@ -714,7 +747,24 @@ components:
             data: {}
             incident:
               code: BUS_UNHANDLED_BPMN_ERROR
-              reason: The workflow gives no path for the business error of step CheckCredit
+              reason: The worker reported a business error that step CheckCredit gives no path for
+              errorCode: CREDIT_REFUSED
+              errorDetail: The score is below the threshold
+        - name: error caught
+          payload:
+            kind: job
+            id: '3-17-1-17'
+            instance: '3-17-1'
+            workflow: orders.approval
+            version: 2
+            step: CheckCredit
+            type: check.credit
+            try: 1
+            triesLeft: 3
+            state: ERROR_CAUGHT
+            revision: 33
+            data: {}
+            error:
               errorCode: CREDIT_REFUSED
               errorDetail: The score is below the threshold
         - name: issued incident
@@ -807,6 +857,25 @@ components:
                 default: toEnd
               - {step: End, what: END}
               - {step: Rejected, what: END}
+        - name: a call with an error event, and an error end event
+          payload:
+            kind: version
+            workflow: orders.fulfil
+            version: 1
+            load: 14
+            bpmn: '<?xml version="1.0" encoding="UTF-8"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:camunda="http://camunda.org/schema/1.0/bpmn" id="d" targetNamespace="urn:example"><bpmn:error id="refused" errorCode="SHIPPING_REFUSED" camunda:errorMessage="The carrier refused the parcel"/><bpmn:error id="lost" errorCode="ORDER_LOST"/><bpmn:process id="orders.fulfil" isExecutable="true"><bpmn:startEvent id="Start"/><bpmn:callActivity id="Ship" calledElement="orders.shipping"><bpmn:extensionElements><camunda:out source="parcel" target="parcel"/></bpmn:extensionElements></bpmn:callActivity><bpmn:boundaryEvent id="ShippingRefused" attachedToRef="Ship"><bpmn:errorEventDefinition errorRef="refused" camunda:errorCodeVariable="refusal" camunda:errorMessageVariable="refusalText"/></bpmn:boundaryEvent><bpmn:endEvent id="End"/><bpmn:endEvent id="Lost"><bpmn:errorEventDefinition errorRef="lost"/></bpmn:endEvent><bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="Ship"/><bpmn:sequenceFlow id="f2" sourceRef="Ship" targetRef="End"/><bpmn:sequenceFlow id="f3" sourceRef="ShippingRefused" targetRef="Lost"/></bpmn:process></bpmn:definitions>'
+            steps:
+              - step: Ship
+                what: CALL
+                workflow: orders.shipping
+                binding: LATEST
+                next: End
+                out:
+                  - {source: parcel, target: parcel}
+                catches:
+                  - {event: ShippingRefused, code: SHIPPING_REFUSED, to: Lost, codeItem: refusal, detailItem: refusalText}
+              - {step: End, what: END}
+              - {step: Lost, what: END, error: {code: ORDER_LOST}}
     Outcome:
       name: outcome
       title: Command outcome
@@ -1004,6 +1073,12 @@ components:
         errorDetail:
           type: string
           x-data-contract: DC-014
+        data:
+          $ref: '#/components/schemas/DataMap'
+          description: >-
+            The data the business error carries; left out, or `{}`, when it carries none. It is written only when an
+            error event catches the error and the catch is made.
+          x-data-contract: DC-036
     Load:
       type: object
       required: [files]
@@ -1041,16 +1116,16 @@ components:
         instance:
           $ref: '#/components/schemas/InstanceId'
           description: >-
-            The instance the decision left where the go on takes it up; for a cancel's go on, the last instance the
-            cancel ended.
+            The instance the decision left where the go on takes it up; for a cancel's go on, the last instance it
+            ended.
         revision:
           $ref: '#/components/schemas/Position'
           description: The decision that gave the go on, the last that changed the instance.
         below:
           $ref: '#/components/schemas/InstanceId'
           description: >-
-            For a cancel's go on only: the first instance below the one it names that the cancel did not end, from
-            which the go on ends the chain.
+            For a cancel's go on only: the first instance below the one it names that was not ended, from which the
+            go on ends the chain.
 
     # ---- entities ---------------------------------------------------------------------------------------------------
     Instance:
@@ -1076,7 +1151,9 @@ components:
           x-data-contract: DC-018
         step:
           $ref: '#/components/schemas/StepId'
-          description: Where the instance stands in its workflow.
+          description: >-
+            Where the instance stands in its workflow: a step's `id`, or an error event's `id` from the catch of an
+            error on its call step until the instance moves on along the event's path.
           x-data-contract: DC-022
         state:
           type: string
@@ -1113,11 +1190,16 @@ components:
       type: object
       description: >-
         A job carries its wait while it is Retry waiting, and in no other state. A job whose input parameter gave no
-        value, or took its data over the instance limit, is issued Incident and written to no job channel.
+        value, or took its data over the instance limit, is issued Incident and written to no job channel. A job
+        carries the error an error event caught while it is Error caught, and in no other state.
       required: [kind, id, instance, workflow, version, step, type, try, triesLeft, state, revision, data]
       if: {properties: {state: {const: RETRY_WAITING}}}
       then: {required: [wait]}
       else: {not: {required: [wait]}}
+      allOf:
+        - if: {properties: {state: {const: ERROR_CAUGHT}}}
+          then: {required: [error]}
+          else: {not: {required: [error]}}
       properties:
         kind: {const: job}
         id:
@@ -1156,7 +1238,7 @@ components:
           x-data-contract: DC-035
         state:
           type: string
-          enum: [WAITING, IN_PROCESSING, RETRY_WAITING, INCIDENT, DONE, CANCELLED]
+          enum: [WAITING, IN_PROCESSING, RETRY_WAITING, INCIDENT, DONE, ERROR_CAUGHT, CANCELLED]
           x-data-contract: DC-025
         revision:
           $ref: '#/components/schemas/Revision'
@@ -1171,6 +1253,16 @@ components:
           $ref: '#/components/schemas/Incident'
           description: The job's incident, with the worker's report, or the parameter that gave no value.
           x-data-contract: DC-029
+        error:
+          $ref: '#/components/schemas/CaughtError'
+          description: The business error an error event caught, as its worker reported it.
+          x-data-contract: [DC-013, DC-014]
+    CaughtError:
+      type: object
+      required: [errorCode]
+      properties:
+        errorCode: {type: string, minLength: 1}
+        errorDetail: {type: string}
     Version:
       type: object
       description: >-
@@ -1210,8 +1302,9 @@ components:
       description: >-
         A step of a workflow version, as the workflow reader read it from the file: a service task with its job type,
         tries, wait and parameters; a call with the workflow and the version it starts and the data it copies in and
-        out; an exclusive gateway with its paths; or an end event. A task and a call name the step they lead to; a
-        gateway its paths; an end event none.
+        out; an exclusive gateway with its paths; or an end event, with its error when it is an error end event. A
+        task and a call name the step they lead to, and the error events on them; a gateway its paths; an end event
+        none.
       required: [step, what]
       allOf:
         - if: {properties: {what: {const: TASK}}}
@@ -1295,6 +1388,53 @@ components:
             calling one under its target name.
           items: {$ref: '#/components/schemas/Copy'}
           x-data-contract: DC-005
+        catches:
+          type: array
+          minItems: 1
+          description: >-
+            The error events on a task or a call, in the order of the file. At most one catches a given code, and at
+            most one catches every code.
+          items: {$ref: '#/components/schemas/Catch'}
+        error:
+          $ref: '#/components/schemas/EndError'
+          description: The error an error end event gives; an end event without it ends its instance Complete.
+    Catch:
+      type: object
+      description: >-
+        An error event on a service task or a call: its `id`, the code it catches, the step its path leads to, and
+        the items it names for the caught error's code and detail.
+      required: [event, to]
+      properties:
+        event: {type: string, minLength: 1}
+        code:
+          type: string
+          minLength: 1
+          description: >-
+            The code the event catches, compared as text. Left out when the event names no error, or an error with
+            no code: it then catches every code no other event of its step has.
+          x-data-contract: DC-037
+        to: {$ref: '#/components/schemas/StepId'}
+        codeItem:
+          $ref: '#/components/schemas/DataItemName'
+          description: The event's `camunda:errorCodeVariable`; without it the code is not written.
+          x-data-contract: DC-005
+        detailItem:
+          $ref: '#/components/schemas/DataItemName'
+          description: The event's `camunda:errorMessageVariable`; without it the detail is not written.
+          x-data-contract: DC-005
+    EndError:
+      type: object
+      description: The error of an error end event, as the file's error gives it.
+      required: [code]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          x-data-contract: DC-037
+        detail:
+          type: string
+          description: The error's `camunda:errorMessage`, a fixed text; left out when the error gives none.
+          x-data-contract: DC-038
     Path:
       type: object
       description: >-
@@ -1471,7 +1611,8 @@ components:
       type: object
       description: >-
         Why a step cannot move on by itself, with the worker's report when there is one: its failure text, or its
-        error code and detail. An incident of an expression names the path, the input or the output and the
+        error code and detail. At an error end event it carries the code of the event's error. When an error's
+        search stopped at a calling instance that was not asked, it names that instance. An incident of an expression names the path, the input or the output and the
         expression; its reason gives the kinds of values the expression met, never a value.
       required: [code, reason]
       properties:
@@ -1498,6 +1639,11 @@ components:
         failureText: {type: string}
         errorCode: {type: string}
         errorDetail: {type: string}
+        notAsked:
+          $ref: '#/components/schemas/InstanceId'
+          description: >-
+            The calling instance at which an error's search stopped, not asked because it is Restricted, Faulted,
+            more than 64 calls above the instance the error arose in, or ended already by a cancel.
     Fault:
       type: object
       required: [code, reason]

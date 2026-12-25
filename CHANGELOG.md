@@ -5,6 +5,59 @@ release may change what an earlier one did.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+Paths for errors: error events on a service task and on a call, error end events, and a worker's business error with
+data.
+
+- A load reads the file's errors, error events on a service task or a call, and error end events, and a version keeps
+  them with its steps (`catches`, `error`). A form of them the product does not run refuses the load with
+  `VAL_BPMN_DIALECT_VIOLATION`, naming the element: an error event on another element, one that does not interrupt
+  its step, a step's second error event for one code or its second that catches every code, an event that names no
+  error of the file, an error end event whose error has no code, an error with an empty code or with `${` in its
+  message, and an error event with no path out, with more than one, or with a path in.
+- A done's output parameters are worked out in the order of the file, each on the outputs before it: an output that
+  names an earlier output reads that output's value, where 0.3.0 read the worker's item of that name, or the
+  instance's. The name of one of the task's inputs reads the worker's item of that name, or the input, as before.
+- A worker's business error is asked first at the error events of its job's service task: the event with the error's
+  code catches it, and otherwise the event that catches every code. The catch writes the worker's data into the
+  instance, the code and the detail under the items the event names, then the task's output parameters, makes the job
+  `ERROR_CAUGHT` with the error as its `error`, and moves the instance along the event's path; no try is spent. An
+  output that gives no value leaves the incident `BUS_PARAMETER_NO_VALUE`, which keeps the error's code and detail; a
+  catch that would take the instance over the instance limit refuses the business error with
+  `VAL_VARIABLE_MAP_TOO_LARGE`. A business error's `data` is checked as a done's, whether an event catches or not.
+  An `ERROR_CAUGHT` job is finished: it refuses every report and a cancel leaves it as it is.
+- An error no event of its own step catches is asked at the call step that called its instance, then at the one that
+  called that instance, and so on, 64 call steps at most, in the decision the error arises in. A catch there ends
+  every instance below the call step, writes each passed call's `camunda:out` items upwards, then the code and the
+  detail, and leaves the catching instance Active at the error event, its `step` the event's `id`; a go on moves it
+  along the event's path, and a lift does when it was restricted in between. A calling instance that is Restricted,
+  Faulted, ended, not there or past the 64th call step is not asked: the incident `BUS_UNHANDLED_BPMN_ERROR` names it
+  as `notAsked`. A catch that would take an instance above the error's over the instance limit leaves the incident
+  `VAL_VARIABLE_MAP_TOO_LARGE` where the error arose, and nothing is written.
+- An instance that reaches an error end event stands at it, and the event's error is asked at the call steps above
+  in that decision. With no catch the instance is Incident at the event, `BUS_UNHANDLED_BPMN_ERROR`, its incident
+  carrying the error's code; a retry there asks the error again.
+- The worker library's `Job.businessError(code, detail, data)` reports a business error with data, a JSON object's
+  text as `done(data)`'s result is; `businessError(code, detail)` is unchanged. The client library's
+  `Instance.Incident` gains `notAsked` as its last component, the calling instance an error's search did not ask: a
+  program that builds an `Incident` itself passes one more argument.
+- The wire contract, `docs/03_architecture/api/asyncapi.yaml`, names itself 0.4.0, the release that last changed it.
+- An update from 0.3.0 starts on an emptied broker, as before 1.0.0 every update does: the records of an instance, of
+  a job and of a workflow version have changed their form (an incident's `notAsked` and a `step` that may be an error
+  event's; the state `ERROR_CAUGHT` and a job's `error`; a version's `catches` and `error`), and the client and worker
+  libraries are used with the engine of their own release.
+- The image's NATS and Java are 0.3.0's: NATS 2.15.4, Temurin `21.0.13.1_2-jre-alpine`. The engine carries the
+  libraries 0.3.0 carried.
+- The image: built by `make package image`. Given the `COMMIT` and `SOURCE_DATE_EPOCH` this entry names, a clone of
+  this release builds the release's image, named by the digest this entry gives, until Alpine publishes a fix of a
+  package the image takes: `COMMIT=8328739d`, `SOURCE_DATE_EPOCH=1798230931`,
+  `sha256:04f66323cf63c773d236b240487f2c98f167189e7e3795494e0b897b0de7472f`.
+
+Where a workflow behaves differently from Camunda 7, and what this release does not yet run, are listed in the
+architecture overview: [where it differs from Camunda 7](docs/ARCHITECTURE_OVERVIEW.md#where-it-differs-from-camunda-7)
+and [not yet in this release](docs/ARCHITECTURE_OVERVIEW.md#not-yet-in-this-release).
+
 ## [0.3.0] - 2026-12-21
 
 Exclusive gateways with conditions, a service task's input and output parameters, and a job that names its workflow

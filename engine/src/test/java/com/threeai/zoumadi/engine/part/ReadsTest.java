@@ -50,6 +50,31 @@ class ReadsTest {
     }
 
     @Test
+    void aCallingInstanceAboveAnErrorIsReadWithTheVersionItIsBoundTo() throws Exception {
+        Store store = new Store(1, HEAD);
+        store.load("orders", 4, Step.end("End"));
+        ObjectNode caller = instance("1-5-1", "orders", "ACTIVE", "1-6-1").put("version", 4);
+        store.put("rec.1.inst.1-5-1.orders", bytes(caller));
+        Found found = Reads.found(1, Needs.above("1-5-1"), store.versions, store);
+        assertArrayEquals(bytes(caller), found.instances().get("1-5-1").data());
+        assertNotNull(store.versions.version("orders", 4), "its version, read with it and kept");
+        assertEquals(Set.of(Version.subject("orders", 4)), found.versions());
+        // One not there is asked and not found, and no version is read for it; nor for one whose record cannot be read.
+        Found none = Reads.found(1, Needs.above("1-9-1"), store.versions, store);
+        assertTrue(none.instances().containsKey("1-9-1") && none.instances().get("1-9-1") == null);
+        assertEquals(Set.of(), none.versions());
+        store.put("rec.1.inst.1-7-1.orders", "not json".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Found unreadable = Reads.found(1, Needs.above("1-7-1"), store.versions, store);
+        assertNotNull(unreadable.instances().get("1-7-1"));
+        assertEquals(Set.of(), unreadable.versions());
+        // A version not loaded is asked and not found: the decision then finds it cannot go on.
+        store.put("rec.1.inst.1-8-1.orders", bytes(instance("1-8-1", "orders", "ACTIVE", null).put("version", 9)));
+        assertEquals(Set.of(Version.subject("orders", 9)), Reads.found(1, Needs.above("1-8-1"), store.versions, store)
+                .versions());
+        assertNull(store.versions.version("orders", 9));
+    }
+
+    @Test
     void aChainOfCallsIsReadFromItsFirstInstanceDownToOneThatHasEndedOrIsNotThere() throws Exception {
         Store store = new Store(1, HEAD);
         store.put("rec.1.inst.1-5-1.root", bytes(instance("1-5-1", "root", "ACTIVE", "1-6-1")));

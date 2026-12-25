@@ -178,15 +178,20 @@ public final class Job {
      */
     public Outcome done(String data) throws NotAccepted, NotKnown, InterruptedException {
         ObjectNode body = report();
+        body.set("data", items(data == null ? "{}" : data, "the result data"));
+        return send("done", body);
+    }
+
+    /** The JSON object of data items that {@code data} is the text of; anything else is refused before it is sent. */
+    private static JsonNode items(String data, String what) {
         JsonNode items;
         try {
-            items = Records.EXACT.readTree(data == null ? "{}" : data);
+            items = Records.EXACT.readTree(data);
         } catch (JsonProcessingException e) {
-            throw new IllegalArgumentException("the result data is not JSON", e);
+            throw new IllegalArgumentException(what + " is not JSON", e);
         }
-        if (items == null || !items.isObject()) throw new IllegalArgumentException("the result data is a JSON object of data items");
-        body.set("data", items);
-        return send("done", body);
+        if (items == null || !items.isObject()) throw new IllegalArgumentException(what + " is a JSON object of data items");
+        return items;
     }
 
     /** Reports a failure of this try; the workflow's tries and wait apply. */
@@ -218,9 +223,25 @@ public final class Job {
      * @param detail    null for none
      */
     public Outcome businessError(String errorCode, String detail) throws NotAccepted, NotKnown, InterruptedException {
+        return businessError(errorCode, detail, null);
+    }
+
+    /**
+     * Reports a business error that carries data, which trying again would not change; no try is spent. When an error
+     * event catches the error, each item of {@code data} is put into the job's instance under its name, as a done's
+     * result is, but one named as an input of the service task; when none does, the data is not kept.
+     *
+     * @param errorCode the worker's code for it, at least one character
+     * @param detail    null for none
+     * @param data      a JSON object of data items, each a typed value as {@code api/asyncapi.yaml} gives it; null for
+     *                  none
+     */
+    public Outcome businessError(String errorCode, String detail, String data)
+            throws NotAccepted, NotKnown, InterruptedException {
         if (errorCode == null || errorCode.isEmpty()) throw new IllegalArgumentException("a business error has a code");
         ObjectNode body = report().put("errorCode", errorCode);
         if (detail != null) body.put("errorDetail", detail);
+        if (data != null) body.set("data", items(data, "a business error's data"));
         return send("error", body);
     }
 

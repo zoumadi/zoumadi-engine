@@ -137,7 +137,8 @@ class OperatorCommandTest {
             }
         }
         assertEquals(new Instance.Incident("BUS_RETRIES_EXHAUSTED", "The failure spent the last try of step CheckCredit",
-                "3-17-1-17", "The credit service did not answer", null, null, null, null, null, null), atIncident.incident());
+                "3-17-1-17", "The credit service did not answer", null, null, null, null, null, null, null),
+                atIncident.incident());
         assertEquals("SYS_FOLD_UNPROCESSABLE", faulted.fault().code());
         assertEquals("FAULTED", faulted.state());
     }
@@ -155,9 +156,25 @@ class OperatorCommandTest {
         for (String[] c : causes) {
             byte[] read = (record + c[0] + "}}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
             Instance instance = Instance.read(read);
-            assertEquals(new Instance.Incident("C", "r", c[1], null, null, null, c[2], c[3], c[4], c[5]), instance.incident());
+            assertEquals(new Instance.Incident("C", "r", c[1], null, null, null, c[2], c[3], c[4], c[5], null),
+                    instance.incident());
             assertEquals("{\"none\":{\"type\":\"Null\",\"value\":null}}", instance.data());
         }
+    }
+
+    @Test
+    void anErrorsIncidentReadsTheCallingInstanceThatWasNotAsked() {
+        String record = "{\"kind\":\"instance\",\"id\":\"3-17-2\",\"workflow\":\"billing\",\"version\":2,\"step\":\"Lost\","
+                + "\"state\":\"ACTIVE\",\"revision\":17,\"data\":{},\"callingInstance\":\"3-17-1\",\"incident\":{"
+                + "\"code\":\"BUS_UNHANDLED_BPMN_ERROR\",\"reason\":\"r\",\"errorCode\":\"LOST\"";
+        Instance stopped = Instance.read((record + ",\"notAsked\":\"3-17-1\"}}")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertEquals(new Instance.Incident("BUS_UNHANDLED_BPMN_ERROR", "r", null, null, "LOST", null, null, null, null,
+                null, "3-17-1"), stopped.incident());
+        assertEquals("3-17-1", stopped.incident().notAsked());
+        // An incident whose search asked every instance above names none.
+        assertNull(Instance.read((record + "}}").getBytes(java.nio.charset.StandardCharsets.UTF_8)).incident()
+                .notAsked());
     }
 
     private static byte[] headers(Request request) throws Exception {

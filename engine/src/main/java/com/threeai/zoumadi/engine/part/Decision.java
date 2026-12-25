@@ -80,8 +80,7 @@ public record Decision(List<Record> records, Head head, String result, List<JobM
         }
 
         /**
-         * The largest record a decision writes, a job in Incident: its own fields, the instance's
-         * data up to the instance limit, a failure text up to its limit and a business error up to the command limit.
+         * The largest record a decision writes, a job in Incident, counted as {@link Decide#largestRecord} says.
          */
         public long largestRecord() {
             return Decide.largestRecord(this);

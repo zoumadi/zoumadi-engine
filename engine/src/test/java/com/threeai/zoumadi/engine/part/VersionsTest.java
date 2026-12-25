@@ -64,6 +64,42 @@ class VersionsTest {
     }
 
     @Test
+    void aVersionsErrorEventsAndErrorEndEventsAreReadBackAndARecordWithNoneGivesStepsWithNone() throws Exception {
+        List<Step> steps = List.of(
+                Step.task("Check", "check", 3, Duration.ofSeconds(10)).to("End").catching(List.of(
+                        new Step.Catch("Refused", "REFUSED", "Lost", "refusal", "text"),
+                        new Step.Catch("Any", null, "End", null, null))),
+                Step.call("Pay", "billing", Step.Binding.LATEST, null).to("End").catching(List.of(
+                        new Step.Catch("Failed", "FAILED", "Gone", null, "why"))),
+                Step.end("End"), Step.end("Lost", new Step.EndError("LOST", "A fixed detail")),
+                Step.end("Gone", new Step.EndError("GONE", null)));
+        byte[] record = Version.record(new Workflow("orders", steps), 1, 9, "<file/>");
+        Version read = Version.read("rec.1.ver.orders.1", record);
+        assertEquals(steps, read.steps);
+        // A record that holds neither gives steps with no error event and end events with no error.
+        String plain = new String(RECORD, StandardCharsets.UTF_8);
+        assertFalse(plain.contains("catches") || plain.contains("error"), plain);
+        Version none = Version.read(SUBJECT, RECORD);
+        assertEquals(List.of(), none.at("Check").catches());
+        assertEquals(List.of(), none.at("Pay").catches());
+        assertNull(none.at("End").error());
+        // A record whose error event leads to no step of it, or holds one of these out of its form, is no version.
+        String text = new String(record, StandardCharsets.UTF_8);
+        for (String[] change : new String[][]{{"\"to\":\"Gone\"", "\"to\":\"Nowhere\""}, {"\"to\":\"Gone\"", "\"to\":7"},
+                {"\"code\":\"REFUSED\"", "\"code\":7"}, {"\"code\":\"REFUSED\"", "\"code\":\"\""},
+                {"\"event\":\"Any\"", "\"event\":\"\""}, {"\"event\":\"Any\",", ""},
+                {"\"codeItem\":\"refusal\"", "\"codeItem\":7"}, {"\"detailItem\":\"why\"", "\"detailItem\":\"\""},
+                {"\"code\":\"GONE\"", "\"detail\":\"no code\""}, {"\"code\":\"GONE\"", "\"code\":\"\""},
+                {"\"detail\":\"A fixed detail\"", "\"detail\":7"}, {"{\"code\":\"GONE\"}", "\"GONE\""},
+                {"[{\"event\":\"Failed\",\"code\":\"FAILED\",\"to\":\"Gone\",\"detailItem\":\"why\"}]", "[]"},
+                {"[{\"event\":\"Failed\",\"code\":\"FAILED\",\"to\":\"Gone\",\"detailItem\":\"why\"}]", "{}"}}) {
+            assertTrue(text.contains(change[0]), change[0] + " in " + text);
+            assertNull(Version.read("rec.1.ver.orders.1", text.replace(change[0], change[1]).getBytes(StandardCharsets.UTF_8)),
+                    change[0] + " -> " + change[1]);
+        }
+    }
+
+    @Test
     void eachConditionAndParameterIsReadOnceWithItsVersionAndOneOutsideTheLanguageIsNoVersion() {
         Version version = Loaded.version("orders", 1, Step.gateway("Gate", List.of(Walk.path("p", "Check", "${a > 1}"),
                 Walk.path("q", "End", null)), "q"), Step.task("Check", "check", 3, Duration.ofSeconds(10)).with(

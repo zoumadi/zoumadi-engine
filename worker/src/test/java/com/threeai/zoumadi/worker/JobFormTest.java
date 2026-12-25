@@ -100,6 +100,31 @@ class JobFormTest {
     }
 
     @Test
+    void aBusinessErrorCarriesItsDataInTheContractsFormAndTheOneWithoutDataCarriesNone() throws Exception {
+        Job job = example();
+        job.businessError("CREDIT_REFUSED", "The score is below the threshold",
+                "{\"score\":{\"type\":\"Long\",\"value\":412},\"none\":{\"type\":\"Null\",\"value\":null}}");
+        job.businessError("CREDIT_REFUSED", null, null);
+        job.businessError("CREDIT_REFUSED", "The score is below the threshold");
+        for (String[] report : sent) {
+            assertEquals("cmd.3.error.worker-1.check.credit", report[0]);
+            assertEquals(List.of(), WireContract.errors("BusinessError", report[1].getBytes(StandardCharsets.UTF_8)),
+                    report[1]);
+        }
+        JsonNode with = JSON.readTree(sent.get(0)[1]);
+        assertEquals("CREDIT_REFUSED", with.get("errorCode").asText());
+        assertEquals("The score is below the threshold", with.get("errorDetail").asText());
+        assertEquals(JSON.readTree("{\"score\":{\"type\":\"Long\",\"value\":412},\"none\":{\"type\":\"Null\",\"value\":null}}"),
+                with.get("data"));
+        assertEquals(1, with.get("try").asInt());
+        // No data given: the report carries none, with a detail or without one.
+        assertEquals(JSON.readTree("{\"instance\":\"3-17-1\",\"step\":\"CheckCredit\",\"job\":\"3-17-1-17\",\"try\":1,"
+                + "\"errorCode\":\"CREDIT_REFUSED\"}"), JSON.readTree(sent.get(1)[1]));
+        assertNull(JSON.readTree(sent.get(2)[1]).get("data"));
+        assertEquals("The score is below the threshold", JSON.readTree(sent.get(2)[1]).get("errorDetail").asText());
+    }
+
+    @Test
     void aTakeNamesTheJobAndCarriesNoTry() throws Exception {
         Job job = example();
         byte[] take = job.take();
@@ -125,6 +150,9 @@ class JobFormTest {
         assertThrows(IllegalArgumentException.class, () -> job.failure("t", -1, null));
         assertThrows(IllegalArgumentException.class, () -> job.failure("t", null, Duration.ofSeconds(-1)));
         assertThrows(IllegalArgumentException.class, () -> job.businessError("", "d"));
+        assertThrows(IllegalArgumentException.class, () -> job.businessError("", "d", "{}"));
+        assertThrows(IllegalArgumentException.class, () -> job.businessError("E", "d", "[1]"));
+        assertThrows(IllegalArgumentException.class, () -> job.businessError("E", "d", "not json"));
         assertThrows(IllegalArgumentException.class, () -> job.trace("not a trace", null));
         assertEquals(List.of(), sent);
     }

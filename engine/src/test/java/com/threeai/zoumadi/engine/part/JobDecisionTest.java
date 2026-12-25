@@ -6,6 +6,7 @@ package com.threeai.zoumadi.engine.part;
 import com.threeai.zoumadi.engine.workflow.Step;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -36,7 +37,7 @@ class JobDecisionTest {
             Step.end("End"));
     private static final Steps STEPS = (workflow, version) -> ORDERS;
     private static final List<String> STATES = List.of("WAITING", "IN_PROCESSING", "RETRY_WAITING", "DONE", "INCIDENT",
-            "CANCELLED");
+            "ERROR_CAUGHT", "CANCELLED");
 
     // ---- Take and still working ----------------------------------------------------------------------------------
 
@@ -106,11 +107,13 @@ class JobDecisionTest {
 
     @Test
     void aReportIsRefusedForAnotherTryOrAJobNotWaitingOrTaken() throws Exception {
-        for (String state : List.of("RETRY_WAITING", "DONE", "INCIDENT", "CANCELLED")) {
+        for (String state : List.of("RETRY_WAITING", "DONE", "INCIDENT", "ERROR_CAUGHT", "CANCELLED")) {
             for (String kind : List.of("done", "failure", "error")) {
                 refused(worker(kind, report(1, kind), instance("ACTIVE", "Check"), job(state, 1, 3)), "BUS_INVALID_STATE");
             }
         }
+        Decision caught = worker("done", report(1, "done"), instance("ACTIVE", "Check"), job("ERROR_CAUGHT", 1, 3));
+        assertEquals("The job is Error caught", JSON.readTree(caught.records().get(0).data()).get("reason").asText());
         for (String kind : List.of("done", "failure", "error")) {
             refused(worker(kind, report(2, kind), instance("ACTIVE", "Check"), job("IN_PROCESSING", 1, 3)), "BUS_INVALID_STATE");
             refused(worker(kind, report(1, kind), instance("ACTIVE", "Check"), job("IN_PROCESSING", 2, 3)), "BUS_INVALID_STATE");
@@ -386,6 +389,39 @@ class JobDecisionTest {
             int size = d.records().get(1).data().length;
             assertTrue(size <= limits.largestRecord(), report[0] + ": " + size + " > " + limits.largestRecord());
         }
+        // A business error whose search stopped at a calling instance of the longest identity, which the incident
+        // names.
+        String longest = Integer.MAX_VALUE + "-" + Long.MAX_VALUE + "-" + Long.MAX_VALUE;
+        String called = instance.replace("\"id\":\"1-7-1\"", "\"id\":\"1-7-1\",\"callingInstance\":\"" + longest + "\"");
+        Found found = new Found(new Found.Read(INSTANCE_SUBJECT, bytes(called)), new Found.Read(JOB_SUBJECT, bytes(job)),
+                java.util.Map.of(), List.of(), java.util.Set.of(), java.util.Collections.singletonMap(longest, null),
+                java.util.Set.of(), null, List.of());
+        Decision d = Decide.of(1, AT, "cmd.1.error.worker-1.check.credit", bytes(error), HEAD, limits, found, STEPS);
+        carriedOut(d, 4);
+        JsonNode written = record(d, 1, JOB_SUBJECT);
+        assertEquals(longest, written.get("incident").get("notAsked").asText());
+        assertTrue(d.records().get(1).data().length <= limits.largestRecord(), "with notAsked: "
+                + d.records().get(1).data().length + " > " + limits.largestRecord());
+        // The record's own fields at their longest, the words its reason gains about that instance among them, at the
+        // longest the search gives: past the most call steps it asks. The step's id, which the workflow gives, is not
+        // counted; the data, the failure text and the error are counted by their limits.
+        ObjectNode own = (ObjectNode) written.deepCopy();
+        own.put("id", longest + "-" + Long.MAX_VALUE).put("instance", longest).put("workflow", "w".repeat(Forms.NAME))
+                .put("version", Long.MAX_VALUE).put("step", "").put("type", "\u0800".repeat(256))
+                .put("try", Integer.MAX_VALUE).put("triesLeft", Integer.MAX_VALUE).put("revision", Long.MAX_VALUE);
+        own.putObject("data");
+        ObjectNode incident = (ObjectNode) own.get("incident");
+        String reason = incident.get("reason").asText();
+        assertEquals("The worker reported a business error that step Check gives no path for; the calling instance "
+                + longest + " was not asked: it is not there", reason);
+        incident.put("reason", reason.replace("step Check ", "step ").replace("is not there",
+                "is more than 64 calls above the instance the error arose in")).put("errorCode", "").put("errorDetail", "");
+        long counted = limits.largestRecord() - limits.instance() - 6L * limits.failureText() - limits.command();
+        assertTrue(bytes(own.toString()).length <= counted, "the job's own fields: " + bytes(own.toString()).length
+                + " > " + counted);
+        // With the product's defaults: 1,732 bytes of the job's own fields, and the three limits.
+        assertEquals(1_732 + 262_144 + 524_288 + 6 * 2_048,
+                Decision.Limits.of(262_144, 524_288, 2_048, 255, 1024 * 1024).largestRecord());
     }
 
     // ---- A decision the broker refused for good because of a record
@@ -592,6 +628,25 @@ class JobDecisionTest {
     }
 
     @Test
+    void anOutputReadsAnOutputWrittenBeforeItAndAnInputsNameReadsTheWorkersItemOrTheInput() throws Exception {
+        Step task = CHECK.with(List.of(parameter("in", "input"), parameter("only", "input")),
+                List.of(parameter("r", "${a > 1}"), parameter("later", "${r}"), parameter("fresh", "${a > 1}"),
+                        parameter("more", "${fresh}"), parameter("in", "replaced"), parameter("only", "replaced"),
+                        parameter("fromWorker", "${in}"), parameter("fromInput", "${only}")));
+        Walk walk = new Walk(task, Step.end("End"));
+        walk.start("\"a\":" + Walk.number(2) + ",\"only\":" + Walk.text("instance"));
+        walk.done("\"r\":" + Walk.number(7) + ",\"in\":" + Walk.text("worker"));
+        JsonNode data = walk.instance().get("data");
+        assertEquals(Walk.yes(true), data.get("later").toString(), "an earlier output before the worker's item of its name");
+        assertEquals(Walk.yes(true), data.get("more").toString(), "an earlier output under a name no one else gives");
+        // A name of an input reads the worker's item or the input, whatever an output before it wrote under that name.
+        assertEquals(Walk.text("worker"), data.get("fromWorker").toString());
+        assertEquals(Walk.text("input"), data.get("fromInput").toString());
+        assertEquals(Walk.text("replaced") + " " + Walk.text("replaced"), data.get("in") + " " + data.get("only"));
+        assertEquals("End complete", walk.at());
+    }
+
+    @Test
     void anOutputThatGivesNoValueIsAnIncidentAndNothingOfTheResultIsWritten() throws Exception {
         Walk walk = new Walk(Decision.Limits.of(256 * 1024, 200, 2048, 255, 1024 * 1024),
                 CHECK.with(List.of(), List.of(parameter("ok", "1"), parameter("bad", "${r && a}"))), Step.end("End"));
@@ -648,13 +703,16 @@ class JobDecisionTest {
 
     @Test
     void manyOutputsOfOneLargeItemAreRefusedForTheInstanceLimitWithoutBeingWrittenOut() throws Exception {
-        // Written out, the data would be 3 GB, more than one array holds: it is measured only up to the limit.
-        List<Step.Parameter> outputs = new java.util.ArrayList<>();
-        for (int k = 0; k < 12_000; k++) outputs.add(parameter("o" + k, "${r}"));
-        Walk walk = new Walk(CHECK.with(List.of(), outputs), Step.end("End"));
-        walk.start("");
-        assertEquals("VAL_VARIABLE_MAP_TOO_LARGE", walk.refusable("\"r\":" + Walk.text("x".repeat(250_000))).code());
-        assertEquals("WAITING", walk.job().get("state").asText());
+        // Written out, the data would be 3 GB, more than one array holds: it is measured only up to the limit. Each
+        // output reads the result's item, or each the output before it.
+        for (boolean chained : new boolean[]{false, true}) {
+            List<Step.Parameter> outputs = new java.util.ArrayList<>();
+            for (int k = 0; k < 12_000; k++) outputs.add(parameter("o" + k, chained && k > 0 ? "${o" + (k - 1) + "}" : "${r}"));
+            Walk walk = new Walk(CHECK.with(List.of(), outputs), Step.end("End"));
+            walk.start("");
+            assertEquals("VAL_VARIABLE_MAP_TOO_LARGE", walk.refusable("\"r\":" + Walk.text("x".repeat(250_000))).code());
+            assertEquals("WAITING", walk.job().get("state").asText());
+        }
     }
 
     @Test

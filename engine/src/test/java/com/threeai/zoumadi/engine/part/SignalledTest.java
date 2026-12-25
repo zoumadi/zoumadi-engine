@@ -91,6 +91,48 @@ class SignalledTest {
                         decided("done", "carried out"), report("done"), sample("zoumadi_incidents_total", "code",
                                 at.equals("Ship") ? "BUS_PARAMETER_NO_VALUE" : "BUS_CONDITION_NO_VALUE"));
             }
+            // A business error an event of its task catches counts as a report, with the job its path leads to; one
+            // whose catch would take its instance over the instance limit is refused, and counts nothing of its job.
+            Version catching = Loaded.version("orders", 2, Step.task("Check", TYPE, 3, Duration.ofSeconds(10)).to("End")
+                    .catching(List.of(new Step.Catch("Refused", null, "Ship", "code", null))),
+                    Step.task("Ship", "ship", 2, Duration.ofSeconds(10)).to("End"), Step.end("End"));
+            String error = "cmd.1.error.worker-1." + TYPE;
+            byte[] erring = report(1, ",\"errorCode\":\"LOAN_REFUSED\"").getBytes(StandardCharsets.UTF_8);
+            counted.after(new Command(error, Decide.of(1, AT, error, erring, HEAD, LIMITS, found(job("IN_PROCESSING", 1, 3)),
+                    (workflow, version) -> catching)), decided("error", "carried out"), report("business error"),
+                    sample("zoumadi_jobs_issued_total", "job_type", "ship"));
+            Command overAtTheCatch = new Command(error, Decide.of(1, AT, error, erring, HEAD,
+                    Decision.Limits.of(256 * 1024, 10, 10, 255, 1024 * 1024), found(job("IN_PROCESSING", 1, 3)),
+                    (workflow, version) -> catching));
+            assertEquals("VAL_VARIABLE_MAP_TOO_LARGE", overAtTheCatch.decision().code());
+            counted.after(overAtTheCatch, decided("error", "VAL"));
+            // A done whose instance reaches an error end event no instance above catches: an incident by its code.
+            Version lost = Loaded.version("orders", 2, Step.task("Check", TYPE, 3, Duration.ofSeconds(10)),
+                    Step.end("Lost", new Step.EndError("LOST", null)));
+            String done = "cmd.1.done.worker-1." + TYPE;
+            counted.after(new Command(done, Decide.of(1, AT, done, report(1, "").getBytes(StandardCharsets.UTF_8), HEAD,
+                    LIMITS, found(job("IN_PROCESSING", 1, 3)), (workflow, version) -> lost)),
+                    decided("done", "carried out"), report("done"),
+                    sample("zoumadi_incidents_total", "code", "BUS_UNHANDLED_BPMN_ERROR"));
+            // A business error a call step above catches, whose data would take the job's own instance over the
+            // instance limit, is refused: nothing its job would have counted.
+            Version root = Loaded.version("root", 1, Step.call("Pay", "orders", Step.Binding.LATEST, null)
+                    .catching(List.of(new Step.Catch("Any", null, "End", null, null))), Step.end("End"));
+            String called = "{\"kind\":\"instance\",\"id\":\"1-7-1\",\"workflow\":\"orders\",\"version\":2,\"step\":\"Check\","
+                    + "\"state\":\"ACTIVE\",\"revision\":20,\"data\":{},\"callingInstance\":\"1-6-1\"}";
+            String caller = "{\"kind\":\"instance\",\"id\":\"1-6-1\",\"workflow\":\"root\",\"version\":1,\"step\":\"Pay\","
+                    + "\"state\":\"ACTIVE\",\"revision\":10,\"data\":{},\"calledInstance\":\"1-7-1\"}";
+            Found above = new Found(new Found.Read(INSTANCE_SUBJECT, called.getBytes(StandardCharsets.UTF_8)),
+                    new Found.Read(JOB_SUBJECT, job("IN_PROCESSING", 1, 3).getBytes(StandardCharsets.UTF_8)), Map.of(),
+                    List.of(), java.util.Set.of(), Map.of("1-6-1", new Found.Read("rec.1.inst.1-6-1.root",
+                            caller.getBytes(StandardCharsets.UTF_8))), java.util.Set.of(), null, List.of());
+            byte[] large = report(1, ",\"errorCode\":\"E\",\"data\":{\"big\":{\"type\":\"String\",\"value\":\"0123456789\"}}")
+                    .getBytes(StandardCharsets.UTF_8);
+            Command overAtTheCall = new Command(error, Decide.of(1, AT, error, large, HEAD,
+                    Decision.Limits.of(256 * 1024, 10, 10, 255, 1024 * 1024), above,
+                    (workflow, version) -> workflow.equals("root") ? root : ORDERS));
+            assertEquals("VAL_VARIABLE_MAP_TOO_LARGE", overAtTheCall.decision().code());
+            counted.after(overAtTheCall, decided("error", "VAL"));
             // A refused command counts its result's class, and nothing its job would have counted.
             counted.after(worker("take", "{" + REFERENCE + "}", job("DONE", 1, 3)), decided("take", "BUS"));
             // A decision the broker refused for good because of a record: its instance is Faulted.

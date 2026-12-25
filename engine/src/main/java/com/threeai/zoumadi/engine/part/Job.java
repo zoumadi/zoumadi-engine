@@ -18,7 +18,7 @@ import java.util.Set;
 public final class Job {
 
     static final Set<String> STATES = Set.of("WAITING", "IN_PROCESSING", "RETRY_WAITING", "INCIDENT", "DONE",
-            "CANCELLED");
+            "ERROR_CAUGHT", "CANCELLED");
 
     final String subject;
     private final ObjectNode node;
@@ -46,6 +46,7 @@ public final class Job {
                 && node.path("revision").isIntegralNumber()
                 && Forms.dataMap(node.path("data"))
                 && (!node.has("incident") || node.get("incident").isObject())
+                && (!node.has("error") || node.get("error").isObject())
                 && (!node.has("wait") || node.get("wait").isTextual()
                         && Forms.DURATION.matcher(node.get("wait").asText()).matches());
         return inForm ? new Job(subject, (ObjectNode) node) : null;
@@ -93,9 +94,9 @@ public final class Job {
         return node.has("wait") ? Duration.parse(node.get("wait").asText()) : null;
     }
 
-    /** Neither Done nor Cancelled: a finished job is never written again. */
+    /** Neither Done, Error caught nor Cancelled: a finished job is never written again. */
     boolean open() {
-        return !state().equals("DONE") && !state().equals("CANCELLED");
+        return !state().equals("DONE") && !state().equals("ERROR_CAUGHT") && !state().equals("CANCELLED");
     }
 
     /**

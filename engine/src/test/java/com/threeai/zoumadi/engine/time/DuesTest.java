@@ -59,7 +59,7 @@ class DuesTest {
         // A still working writes the job again: its work bound runs from that record.
         dues.seen(1, CHECK, job("1-7-1-20", "check.credit", "IN_PROCESSING", 35, ""), T.plusSeconds(60));
         assertEquals(new Dues.Due(1, "1-7-1-20", 35, "bound-passed", T.plusSeconds(360)), dues.next());
-        for (String state : List.of("WAITING", "INCIDENT", "DONE", "CANCELLED")) {
+        for (String state : List.of("WAITING", "INCIDENT", "DONE", "ERROR_CAUGHT", "CANCELLED")) {
             dues.seen(1, CHECK, job("1-7-1-20", "check.credit", "IN_PROCESSING", 40, ""), T);
             dues.seen(1, CHECK, job("1-7-1-20", "check.credit", state, 41, ""), T);
             assertNull(dues.next(), state);

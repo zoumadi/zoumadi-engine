@@ -263,6 +263,43 @@ class LoadDecisionTest {
         }
     }
 
+    @Test
+    void aVersionKeepsItsErrorEventsAndItsErrorEndEventsInItsForm() throws Exception {
+        String file = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><bpmn:definitions xmlns:bpmn=\"" + BPMN + "\" "
+                + "xmlns:camunda=\"http://camunda.org/schema/1.0/bpmn\" id=\"definitions\" targetNamespace=\"urn:test\">"
+                + "<bpmn:error id=\"refused\" errorCode=\"REFUSED\"/>"
+                + "<bpmn:error id=\"lost\" errorCode=\"ORDER_LOST\" camunda:errorMessage=\"The order is lost\"/>"
+                + "<bpmn:error id=\"gone\" errorCode=\"GONE\"/>"
+                + "<bpmn:process id=\"a\" isExecutable=\"true\"><bpmn:startEvent id=\"Start\"/>"
+                + "<bpmn:callActivity id=\"Ship\" calledElement=\"shipping\"/>"
+                + "<bpmn:boundaryEvent id=\"Refused\" attachedToRef=\"Ship\"><bpmn:errorEventDefinition errorRef=\"refused\" "
+                + "camunda:errorCodeVariable=\"refusal\" camunda:errorMessageVariable=\"refusalText\"/></bpmn:boundaryEvent>"
+                + "<bpmn:boundaryEvent id=\"Any\" attachedToRef=\"Ship\"><bpmn:errorEventDefinition/></bpmn:boundaryEvent>"
+                + "<bpmn:endEvent id=\"End\"/>"
+                + "<bpmn:endEvent id=\"Lost\"><bpmn:errorEventDefinition errorRef=\"lost\"/></bpmn:endEvent>"
+                + "<bpmn:endEvent id=\"Gone\"><bpmn:errorEventDefinition errorRef=\"gone\"/></bpmn:endEvent>"
+                + "<bpmn:sequenceFlow id=\"f1\" sourceRef=\"Start\" targetRef=\"Ship\"/>"
+                + "<bpmn:sequenceFlow id=\"f2\" sourceRef=\"Ship\" targetRef=\"End\"/>"
+                + "<bpmn:sequenceFlow id=\"f3\" sourceRef=\"Refused\" targetRef=\"Lost\"/>"
+                + "<bpmn:sequenceFlow id=\"f4\" sourceRef=\"Any\" targetRef=\"Gone\"/>"
+                + "</bpmn:process></bpmn:definitions>";
+        Decision d = load(Map.of(), file);
+        assertEquals("carried out", d.result());
+        byte[] record = d.records().get(0).data();
+        assertEquals(List.of(), WireContract.errors("Version", record));
+        JsonNode steps = JSON.readTree(record).get("steps");
+        assertEquals("[{\"event\":\"Refused\",\"code\":\"REFUSED\",\"to\":\"Lost\",\"codeItem\":\"refusal\","
+                + "\"detailItem\":\"refusalText\"},{\"event\":\"Any\",\"to\":\"Gone\"}]", steps.get(0).get("catches").toString());
+        assertEquals("{\"step\":\"End\",\"what\":\"END\"}", steps.get(1).toString());
+        assertEquals("{\"code\":\"ORDER_LOST\",\"detail\":\"The order is lost\"}", steps.get(2).get("error").toString());
+        assertEquals("{\"code\":\"GONE\"}", steps.get(3).get("error").toString());
+        Version read = Version.read("rec.1.ver.a.1", record);
+        assertNotNull(read);
+        assertEquals(List.of(new Step.Catch("Refused", "REFUSED", "Lost", "refusal", "refusalText"),
+                new Step.Catch("Any", null, "Gone", null, null)), read.first().catches());
+        assertEquals(new Step.EndError("ORDER_LOST", "The order is lost"), read.at("Lost").error());
+    }
+
     // ---- loads ---------------------------------------------------------------------------------------------------
 
     /** A load of {@code files} decided as the part processor decides it, the latest versions being {@code latest}. */

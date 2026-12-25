@@ -228,8 +228,9 @@ class OperatorDecisionTest {
             assertEquals("TERMINATED", record(d, 0, INSTANCE_SUBJECT).get("state").asText());
             assertEquals("CANCELLED", record(d, 1, JOB_SUBJECT).get("state").asText(), job);
         }
-        // A finished job stays as it is.
+        // A finished job stays as it is, and so does one whose error was caught.
         assertCarriedOut(decide("cancel", faulted, job("DONE", 1, 3, "")), 3);
+        assertCarriedOut(decide("cancel", faulted, job("ERROR_CAUGHT", 1, 3, ",\"error\":{\"errorCode\":\"X\"}")), 3);
     }
 
     @Test

@@ -9,8 +9,8 @@ import java.util.List;
 /**
  * A step of a workflow, as the workflow reader reads it from the file:
  * a service task with its job type, its tries, its wait and its parameters; a call with the workflow and the version it
- * starts and the data it copies in and out; an exclusive gateway with its paths; or an end event. A workflow version
- * keeps its steps in this form.
+ * starts and the data it copies in and out; an exclusive gateway with its paths; or an end event, with its error when
+ * it is an error end event. A task and a call hold their error events. A workflow version keeps its steps in this form.
  *
  * @param id          the element's id in the file, where an instance stands while it is at the step
  * @param what        which of the four it is
@@ -28,10 +28,12 @@ import java.util.List;
  * @param out         a call's {@code camunda:out} items, in the order of the file; empty otherwise
  * @param paths       a gateway's paths out, in the order of the file; empty otherwise
  * @param defaultPath the id of a gateway's default path; null when it has none, and otherwise
+ * @param catches     the error events on a task or a call, in the order of the file; empty otherwise
+ * @param error       the error an error end event gives; null for any other step
  */
 public record Step(String id, What what, String next, String type, int tries, Duration waitTime, List<Parameter> inputs,
                    List<Parameter> outputs, String workflow, Binding binding, Long version, List<Copy> in, List<Copy> out,
-                   List<Path> paths, String defaultPath) {
+                   List<Path> paths, String defaultPath, List<Catch> catches, EndError error) {
 
     public enum What { TASK, CALL, GATEWAY, END }
 
@@ -50,17 +52,34 @@ public record Step(String id, What what, String next, String type, int tries, Du
     public record Path(String id, String to, String condition) {
     }
 
+    /**
+     * One error event on a task or a call.
+     *
+     * @param event      the event's id in the file, where an instance stands from a catch on its call until it moves on
+     * @param code       the code it catches, compared as text; null when it catches every code
+     * @param to         the step its path leads to
+     * @param codeItem   the item it names for the caught error's code; null when it names none
+     * @param detailItem the item it names for the caught error's detail; null when it names none
+     */
+    public record Catch(String event, String code, String to, String codeItem, String detailItem) {
+    }
+
+    /** The error of an error end event: its code, and the fixed detail its error gives, or null. */
+    public record EndError(String code, String detail) {
+    }
+
     public Step {
         inputs = List.copyOf(inputs);
         outputs = List.copyOf(outputs);
         in = List.copyOf(in);
         out = List.copyOf(out);
         paths = List.copyOf(paths);
+        catches = List.copyOf(catches);
     }
 
     public static Step task(String id, String type, int tries, Duration waitTime) {
         return new Step(id, What.TASK, null, type, tries, waitTime, List.of(), List.of(), null, null, null, List.of(),
-                List.of(), List.of(), null);
+                List.of(), List.of(), null, List.of(), null);
     }
 
     public static Step call(String id, String workflow, Binding binding, Long version) {
@@ -69,34 +88,45 @@ public record Step(String id, What what, String next, String type, int tries, Du
 
     public static Step call(String id, String workflow, Binding binding, Long version, List<Copy> in, List<Copy> out) {
         return new Step(id, What.CALL, null, null, 0, null, List.of(), List.of(), workflow, binding, version, in, out,
-                List.of(), null);
+                List.of(), null, List.of(), null);
     }
 
     public static Step gateway(String id, List<Path> paths, String defaultPath) {
         return new Step(id, What.GATEWAY, null, null, 0, null, List.of(), List.of(), null, null, null, List.of(), List.of(),
-                paths, defaultPath);
+                paths, defaultPath, List.of(), null);
     }
 
     public static Step end(String id) {
+        return end(id, null);
+    }
+
+    /** An error end event that gives {@code error}, or an end event when it is null. */
+    public static Step end(String id, EndError error) {
         return new Step(id, What.END, null, null, 0, null, List.of(), List.of(), null, null, null, List.of(), List.of(),
-                List.of(), null);
+                List.of(), null, List.of(), error);
     }
 
     /** This task or call, leading to the step {@code next}. */
     public Step to(String next) {
         return new Step(id, what, next, type, tries, waitTime, inputs, outputs, workflow, binding, version, in, out, paths,
-                defaultPath);
+                defaultPath, catches, error);
+    }
+
+    /** This task or call with its error events, in the order of the file. */
+    public Step catching(List<Catch> catches) {
+        return new Step(id, what, next, type, tries, waitTime, inputs, outputs, workflow, binding, version, in, out, paths,
+                defaultPath, catches, error);
     }
 
     /** This task with its parameters. */
     public Step with(List<Parameter> inputs, List<Parameter> outputs) {
         return new Step(id, what, next, type, tries, waitTime, inputs, outputs, workflow, binding, version, in, out, paths,
-                defaultPath);
+                defaultPath, catches, error);
     }
 
     /** This call for the version loaded together with it, naming the number the load gave that version. */
     public Step numbered(long number) {
         return new Step(id, what, next, type, tries, waitTime, inputs, outputs, workflow, binding, number, in, out, paths,
-                defaultPath);
+                defaultPath, catches, error);
     }
 }

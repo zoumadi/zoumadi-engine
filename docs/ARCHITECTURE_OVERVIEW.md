@@ -53,7 +53,10 @@ change.
 
 A workflow that uses only what the engine runs behaves as on Camunda 7, except in these ways:
 
-- A business error the workflow gives no path for makes the job an incident; Camunda 7 does not treat it as a failure.
+- A business error no error event catches makes the job an incident, and an error end event's error nothing catches
+  makes its step one, as in Camunda 8; Camunda 7 ends the instance without a word and lets an instance that called it
+  go on along the call's own path. An error is asked at 64 call steps above the instance it arose in and no more;
+  Camunda 7 catches one 65 calls up.
 - A job's tries and its wait between tries come from its service task's retry cycle, and the engine counts them; a
   worker may lower them, never raise them, where a Camunda 7 worker sets the retries and the wait it wants.
 - How long a worker has for a job, its work bound, is set per job type by the deployment; a Camunda 7 worker sets its
@@ -74,11 +77,15 @@ A workflow that uses only what the engine runs behaves as on Camunda 7, except i
   worker's completion fails and the task is taken again when its lock runs out.
 - An exclusive gateway with more than one path out, no default and one path without a condition is refused at load,
   as in Camunda 8; Camunda 7 loads it, taking that path as the default.
+- A step with two error events of the same code or two that catch every code, an error event marked as not
+  interrupting or without exactly one path out, an error event or error end event naming an error the file does not
+  hold, an error with an empty code and an error message that holds `${` are refused at load; Camunda 7 loads them,
+  taking the first event drawn of two that match and working the message out as an expression.
 
 ## Not yet in this release
 
-The engine runs service tasks, calls and exclusive gateways from the start event to an end event. This release does
-not yet run:
+The engine runs service tasks, calls, exclusive gateways and the paths error events give, from the start event to an
+end event. This release does not yet run:
 
 - **Starting a chosen version**: a start names a version other than the latest.
 - **Batch start**: one command starts many instances.
@@ -88,7 +95,6 @@ not yet run:
 - **Messages**: a waiting instance moved on by a message naming it.
 - **Moving an instance** to another step of its workflow.
 - **Moving to a new version**: running instances moved to a newer version.
-- **Paths for business errors**: a business error following its workflow's path rather than becoming an incident.
 - **Sharing the work again** evenly among the running engines.
 - **Changing the number of parts** while instances exist.
 - **Job type families**: a worker serving every job type that begins with a prefix.

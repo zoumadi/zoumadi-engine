@@ -34,6 +34,7 @@ final class Version {
     final String bpmn;
     final List<Step> steps;
     private final Map<String, Step> byId = new HashMap<>();
+    private final Map<String, Step.Catch> events = new HashMap<>();
     private final Map<String, Node> nodes = new HashMap<>();
 
     private Version(String workflow, long number, long load, String bpmn, List<Step> steps) {
@@ -42,7 +43,10 @@ final class Version {
         this.load = load;
         this.bpmn = bpmn;
         this.steps = List.copyOf(steps);
-        for (Step step : steps) byId.put(step.id(), step);
+        for (Step step : steps) {
+            byId.put(step.id(), step);
+            for (Step.Catch event : step.catches()) events.put(event.event(), event);
+        }
     }
 
     static String subject(String workflow, long number) {
@@ -62,6 +66,7 @@ final class Version {
                             .put("wait", step.waitTime().toString());
                     parameters(written, "inputs", step.inputs());
                     parameters(written, "outputs", step.outputs());
+                    catches(written, step.catches());
                 }
                 case GATEWAY -> {
                     ArrayNode paths = written.putArray("paths");
@@ -76,12 +81,30 @@ final class Version {
                     if (step.version() != null) written.put("version", step.version());
                     copies(written, "in", step.in());
                     copies(written, "out", step.out());
+                    catches(written, step.catches());
                 }
                 case END -> {
+                    if (step.error() != null) {
+                        ObjectNode error = written.putObject("error").put("code", step.error().code());
+                        if (step.error().detail() != null) error.put("detail", step.error().detail());
+                    }
                 }
             }
         }
         return Forms.bytes(node);
+    }
+
+    /** A task's or a call's error events, when it has any. */
+    private static void catches(ObjectNode step, List<Step.Catch> catches) {
+        if (catches.isEmpty()) return;
+        ArrayNode list = step.putArray("catches");
+        for (Step.Catch caught : catches) {
+            ObjectNode written = list.addObject().put("event", caught.event());
+            if (caught.code() != null) written.put("code", caught.code());
+            written.put("to", caught.to());
+            if (caught.codeItem() != null) written.put("codeItem", caught.codeItem());
+            if (caught.detailItem() != null) written.put("detailItem", caught.detailItem());
+        }
     }
 
     /** A call's copies under {@code name}, when it has any. */
@@ -157,6 +180,9 @@ final class Version {
             for (Step.Path path : step.paths()) {
                 if (!byId.containsKey(path.to())) return false;
             }
+            for (Step.Catch caught : step.catches()) {
+                if (!byId.containsKey(caught.to())) return false;
+            }
         }
         return true;
     }
@@ -169,13 +195,14 @@ final class Version {
             case "TASK" -> {
                 List<Step.Parameter> inputs = parameters(node.get("inputs"));
                 List<Step.Parameter> outputs = parameters(node.get("outputs"));
-                if (next.isEmpty() || inputs == null || outputs == null || !node.path("type").isTextual() || !node.path("tries").isIntegralNumber()
+                List<Step.Catch> catches = catches(node.get("catches"));
+                if (next.isEmpty() || inputs == null || outputs == null || catches == null || !node.path("type").isTextual() || !node.path("tries").isIntegralNumber()
                         || node.get("tries").asLong() < 1 || node.get("tries").asLong() > Integer.MAX_VALUE
                         || !node.path("wait").isTextual() || !Forms.DURATION.matcher(node.get("wait").asText()).matches()) {
                     return null;
                 }
                 return Step.task(id, node.get("type").asText(), node.get("tries").asInt(),
-                        Duration.parse(node.get("wait").asText())).with(inputs, outputs).to(next);
+                        Duration.parse(node.get("wait").asText())).with(inputs, outputs).to(next).catching(catches);
             }
             case "GATEWAY" -> {
                 return gateway(id, node);
@@ -192,12 +219,18 @@ final class Version {
                 if (!node.path("workflow").isTextual() || binding != Step.Binding.LATEST && !numbered) return null;
                 List<Step.Copy> in = copies(node.get("in"));
                 List<Step.Copy> out = copies(node.get("out"));
-                if (next.isEmpty() || in == null || out == null) return null;
+                List<Step.Catch> catches = catches(node.get("catches"));
+                if (next.isEmpty() || in == null || out == null || catches == null) return null;
                 return Step.call(id, node.get("workflow").asText(), binding,
-                        binding == Step.Binding.LATEST ? null : node.get("version").asLong(), in, out).to(next);
+                        binding == Step.Binding.LATEST ? null : node.get("version").asLong(), in, out).to(next)
+                        .catching(catches);
             }
             case "END" -> {
-                return Step.end(id);
+                JsonNode error = node.get("error");
+                if (error == null) return Step.end(id);
+                JsonNode detail = error.get("detail");
+                if (!error.isObject() || !named(error.get("code")) || detail != null && !detail.isTextual()) return null;
+                return Step.end(id, new Step.EndError(error.get("code").asText(), detail == null ? null : detail.asText()));
             }
             default -> {
                 return null;
@@ -221,6 +254,36 @@ final class Version {
                     condition == null ? null : condition.asText()));
         }
         return standard == found ? Step.gateway(id, paths, standard ? node.get("default").asText() : null) : null;
+    }
+
+    /**
+     * A task's or a call's error events as its record holds them, none when it holds none; null when they are not in
+     * their form: at least one, each with its event and the step it leads to, and a code and items of at least one
+     * character where it names them.
+     */
+    private static List<Step.Catch> catches(JsonNode list) {
+        if (list == null) return List.of();
+        if (!list.isArray() || list.isEmpty()) return null;
+        List<Step.Catch> catches = new ArrayList<>();
+        for (JsonNode caught : list) {
+            if (!named(caught.get("event")) || !named(caught.get("to")) || caught.has("code") && !named(caught.get("code"))
+                    || caught.has("codeItem") && !named(caught.get("codeItem"))
+                    || caught.has("detailItem") && !named(caught.get("detailItem"))) {
+                return null;
+            }
+            catches.add(new Step.Catch(caught.get("event").asText(), text(caught.get("code")), caught.get("to").asText(),
+                    text(caught.get("codeItem")), text(caught.get("detailItem"))));
+        }
+        return catches;
+    }
+
+    /** Whether {@code node} is a text of at least one character. */
+    private static boolean named(JsonNode node) {
+        return node != null && node.isTextual() && !node.asText().isEmpty();
+    }
+
+    private static String text(JsonNode node) {
+        return node == null ? null : node.asText();
     }
 
     /** A task's parameters as its record holds them, none when it holds none; null when they are not in their form. */
@@ -255,6 +318,27 @@ final class Version {
     /** The step of the version whose id is {@code id}, or null. */
     Step at(String id) {
         return byId.get(id);
+    }
+
+    /**
+     * The error event {@code id} of a step of the version, at which an instance stands once the event has caught an
+     * error on a call; null when {@code id} is no error event.
+     */
+    Step.Catch event(String id) {
+        return events.get(id);
+    }
+
+    /**
+     * The error event of {@code step} that catches an error of {@code code}: the one with that code, and otherwise the
+     * one that catches every code; null when the step has neither.
+     */
+    static Step.Catch catching(Step step, String code) {
+        Step.Catch every = null;
+        for (Step.Catch event : step.catches()) {
+            if (code.equals(event.code())) return event;
+            if (event.code() == null) every = event;
+        }
+        return every;
     }
 
     /** The step the task or the call {@code id} leads to, or null when {@code id} is neither. */

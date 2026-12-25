@@ -48,6 +48,24 @@ final class Walk {
                 + ",\"data\":{" + data + "}}");
     }
 
+    /** A business error of the instance's job, with a detail and with data, the items of a data map, when not null. */
+    Decision error(String code, String detail, String data) throws Exception {
+        return carriedOut(refusableError(code, detail, data));
+    }
+
+    Decision refusableError(String code, String detail, String data) throws Exception {
+        JsonNode job = job();
+        return decide("cmd.3.error.worker-1." + job.get("type").asText(), "{\"instance\":\"3-10-1\",\"step\":\""
+                + job.get("step").asText() + "\",\"job\":\"" + job.get("id").asText() + "\",\"try\":" + job.get("try").asInt()
+                + ",\"errorCode\":\"" + code + "\"" + (detail == null ? "" : ",\"errorDetail\":\"" + detail + "\"")
+                + (data == null ? "" : ",\"data\":{" + data + "}") + "}");
+    }
+
+    /** The job {@code id} of the instance, whichever its latest job is. */
+    JsonNode job(String id) throws Exception {
+        return JSON.readTree(store.last(3, "rec.3.job.3-10-1." + id + ".>").data());
+    }
+
     Decision operator(String kind) throws Exception {
         return carriedOut(decide("cmd.3." + kind + ".operator-1", "{\"instance\":\"3-10-1\"}"));
     }
@@ -56,7 +74,7 @@ final class Walk {
         return store.decide(position++, subject, body, limits);
     }
 
-    private static Decision carriedOut(Decision d) {
+    static Decision carriedOut(Decision d) {
         assertEquals("carried out", d.result(), () -> d.code() + " " + new String(d.records().get(d.records().size() - 2)
                 .data(), java.nio.charset.StandardCharsets.UTF_8));
         for (Record record : d.records()) {

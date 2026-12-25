@@ -126,6 +126,13 @@ class RecordFormsTest {
         byte[] outcome = "{\"kind\":\"outcome\",\"command\":5,\"result\":\"REFUSED\",\"code\":\"VAL_ENVELOPE_UNDECODABLE\"}"
                 .getBytes(StandardCharsets.UTF_8);
         assertFalse(WireContract.errors("Outcome", outcome).isEmpty(), "a refusal without its reason");
+        // A job carries its error while it is Error caught, and in no other state.
+        String job = "{\"kind\":\"job\",\"id\":\"3-17-1-20\",\"instance\":\"3-17-1\",\"workflow\":\"orders\",\"version\":2,"
+                + "\"step\":\"Check\",\"type\":\"check\",\"try\":1,\"triesLeft\":3,\"state\":\"%s\",\"revision\":30,\"data\":{}%s}";
+        String error = ",\"error\":{\"errorCode\":\"X\"}";
+        assertEquals(List.of(), WireContract.errors("Job", bytes(String.format(job, "ERROR_CAUGHT", error))));
+        assertFalse(WireContract.errors("Job", bytes(String.format(job, "ERROR_CAUGHT", ""))).isEmpty());
+        assertFalse(WireContract.errors("Job", bytes(String.format(job, "DONE", error))).isEmpty());
     }
 
     private static Decision start(int part, long position, String body) {

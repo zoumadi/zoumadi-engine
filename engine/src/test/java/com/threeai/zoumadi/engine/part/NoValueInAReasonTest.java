@@ -98,6 +98,19 @@ class NoValueInAReasonTest {
         String giving = start("output");
         String givingJob = giving + "-" + giving.split("-")[1];
         decide("cmd.3.done.worker-1.check", report(giving, "Check", givingJob, 1, ",\"data\":{\"r\":" + ITEM + "}"));
+        // A business error an event of its task catches, the code, the detail and the data marked: its output gives no
+        // value on the code, and its catch would take the instance over the instance limit.
+        store.load("caught", 1, CHECK.with(List.of(), List.of(new Step.Parameter("o", "${code > 1}")))
+                .catching(List.of(new Step.Catch("E", null, "End", "code", "detail"))), END);
+        store.load("over", 1, CHECK.catching(List.of(new Step.Catch("E", null, "End", "code", "detail"))), END);
+        String marks = ",\"errorCode\":\"" + MARK + "\",\"errorDetail\":\"" + MARK + "\",\"data\":{\"a\":" + ITEM + "}";
+        String caught = start("caught");
+        decide("cmd.3.error.worker-1.check", report(caught, "Check", caught + "-" + caught.split("-")[1], 1, marks));
+        String over = start("over");
+        decide("cmd.3.error.worker-1.check", report(over, "Check", over + "-" + over.split("-")[1], 1, marks),
+                Decision.Limits.of(256 * 1024, 60, 2048, 255, 1024 * 1024));
+        decide("cmd.3.error.worker-1.check", report(over, "Check", over + "-" + over.split("-")[1], 1,
+                ",\"errorCode\":\"" + MARK + "\",\"data\":{\"a\":{\"type\":\"Odd\",\"value\":\"" + MARK + "\"}}"));
         decide("cmd.3.start.caller-1.orders", "{\"requestId\":\"r\",\"data\":{\"a\":" + ITEM.replace("String", "Date") + "}}");
         // A record that cannot be read, and what it holds.
         store.put("rec.3.inst.3-77-1.orders", (MARK + " not json").getBytes(StandardCharsets.UTF_8));
@@ -116,6 +129,11 @@ class NoValueInAReasonTest {
         load(wrap("f", task("check").replace("/>", "><bpmn:extensionElements><camunda:inputOutput>"
                 + "<camunda:inputParameter name=\"a\">${" + MARK + ".part}</camunda:inputParameter></camunda:inputOutput>"
                 + "</bpmn:extensionElements></bpmn:serviceTask>")));
+        // A step's second error event for one code, the code marked.
+        String event = "<bpmn:boundaryEvent id=\"E%s\" attachedToRef=\"Check\"><bpmn:errorEventDefinition errorRef=\"e\"/>"
+                + "</bpmn:boundaryEvent><bpmn:sequenceFlow id=\"e%s\" sourceRef=\"E%s\" targetRef=\"End\"/>";
+        load(wrap("g", task("check") + event.replace("%s", "1") + event.replace("%s", "2"))
+                .replace("<bpmn:process", "<bpmn:error id=\"e\" errorCode=\"" + MARK + "\"/><bpmn:process"));
 
         assertEquals(List.of(), reasons.stream().filter(r -> r.contains(MARK)).toList(), "a reason quotes a value");
         assertEquals(codesOfTheDecisions(), made, "every code the decisions give is made once here");

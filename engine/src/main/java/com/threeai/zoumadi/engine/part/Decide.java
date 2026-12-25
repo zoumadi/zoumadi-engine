@@ -121,10 +121,11 @@ final class Decide {
             case TAKE, WORKING, DONE, FAILURE, ERROR -> {
                 String instance = command.get("instance").asText();
                 String job = command.get("job").asText();
-                // A done asks the step after the job's, a failure the wait of the job's step: both its version's.
+                // A done asks the step after the job's, a failure the wait of the job's step, a business error the
+                // error events of the job's step: each its version's.
                 yield !Forms.ofPart(instance, part) ? Needs.NOTHING
                         : new Needs(instance, Forms.ofPart(job, part) ? job : null, false,
-                        channel.kind() == Kind.DONE || channel.kind() == Kind.FAILURE);
+                        channel.kind() == Kind.DONE || channel.kind() == Kind.FAILURE || channel.kind() == Kind.ERROR);
             }
             case WAIT_PASSED, BOUND_PASSED -> {
                 String job = command.get("job").asText();
@@ -193,7 +194,8 @@ final class Decide {
                     : null;
             case ERROR -> report != null ? report
                     : code != null && !(code.isTextual() && !code.asText().isEmpty()) ? "errorCode"
-                    : detail != null && !detail.isTextual() ? "errorDetail" : null;
+                    : detail != null && !detail.isTextual() ? "errorDetail"
+                    : data != null && !Forms.dataMap(data) ? "data" : null;
             case WAIT_PASSED, BOUND_PASSED -> !form(job, Forms.JOB) ? "job"
                     : revision != null && !(revision.isIntegralNumber() && revision.asLong() >= 1) ? "revision" : null;
             case GO_ON -> !form(instance, Forms.INSTANCE) ? "instance"
@@ -500,9 +502,10 @@ final class Decide {
                     && (!command.get("try").canConvertToLong() || command.get("try").asLong() != job.tryNumber())) {
                 return made.refused(INVALID_STATE, "The report is not for the job's try");
             }
-            // 10. The command and, for a done, its data and the instance after it, within the limits.
+            // 10. The command and, for a done or a business error, its data and the instance after it, within the
+            // limits; a business error's instance after it is measured once an event has caught the error.
             JsonNode result = field(command, "data");
-            if (kind == Kind.DONE && result != null) {
+            if ((kind == Kind.DONE || kind == Kind.ERROR) && result != null) {
                 Refusal unusable = items(result);
                 if (unusable != null) return made.refused(unusable.code(), unusable.reason());
             }
@@ -520,7 +523,7 @@ final class Decide {
                     Step then = version.after(instance.step());
                     if (then == null) throw new IllegalStateException("The step has no next step in its version");
                     ObjectNode data = ((ObjectNode) next.get("data"));
-                    Worked worked = outputs(version, at, result, job.data(), data);
+                    Worked worked = outputs(version, at, result, job.data(), data, null);
                     if (worked.incident() != null) {
                         // The done counts, and nothing of its result is written: the worker's job is tried again.
                         incident(made, instance.subject, next, job.subject, job.next(made.position), worked.incident());
@@ -562,11 +565,52 @@ final class Decide {
                     }
                 }
                 case ERROR -> {
-                    ObjectNode incident = JSON.createObjectNode().put("code", "BUS_UNHANDLED_BPMN_ERROR")
-                            .put("reason", unhandled(job.step())).put("errorCode", command.get("errorCode").asText());
+                    Version version = steps.bound(instance.workflow(), instance.version());
+                    Step at = task(version, instance.step());
+                    ObjectNode error = JSON.createObjectNode().put("errorCode", command.get("errorCode").asText());
                     JsonNode detail = field(command, "errorDetail");
-                    if (detail != null) incident.put("errorDetail", detail.asText());
-                    incident(made, instance.subject, next, job.subject, job.next(made.position), incident);
+                    if (detail != null) error.put("errorDetail", detail.asText());
+                    Moves moves = new Moves(made, found, steps, limits);
+                    moves.track(instance.subject, next);
+                    ObjectNode data = ((ObjectNode) next.get("data"));
+                    Step.Catch event = Version.catching(at, error.get("errorCode").asText());
+                    if (event == null) {
+                        // No event of the job's task catches: the error is asked at the call steps above, the worker's
+                        // data in its instance. A catch there ends the instance; with none, or with one not made, the
+                        // job is Incident and keeps the error, or the report is refused. No try is spent.
+                        ObjectNode with = JSON.createObjectNode();
+                        with.setAll(data);
+                        with.setAll(taken(at, result));
+                        ObjectNode incident = moves.thrown(next, with, error, error, job, unhandled(job.step()));
+                        if (incident == Moves.OVER) {
+                            return made.refused("VAL_VARIABLE_MAP_TOO_LARGE", "The instance's data would be over the "
+                                    + "instance limit of " + limits.instance() + " bytes");
+                        }
+                        if (incident != null) {
+                            incident(made, instance.subject, next, job.subject, job.next(made.position), incident);
+                        }
+                        break;
+                    }
+                    // What the catch would write, worked out before anything is written: the worker's data, the code
+                    // and the detail over it, then the task's outputs.
+                    Worked worked = outputs(version, at, result, job.data(), data, caught(event, error));
+                    if (worked.incident() != null) {
+                        // The business error counts, and nothing of the catch is written: the incident keeps the error.
+                        incident(made, instance.subject, next, job.subject, job.next(made.position),
+                                worked.incident().setAll(error));
+                        break;
+                    }
+                    data.setAll(worked.items());
+                    if (over(data, limits.instance())) {
+                        return made.refused("VAL_VARIABLE_MAP_TOO_LARGE", "The instance's data would be over the "
+                                + "instance limit of " + limits.instance() + " bytes");
+                    }
+                    // The instance before its job, as it leaves its step along the event's path.
+                    made.write(instance.subject, bytes(next));
+                    ObjectNode caught = job.next(made.position).put("state", "ERROR_CAUGHT");
+                    caught.set("error", error);
+                    made.write(job.subject, bytes(caught));
+                    moves.enter(next, version, version.at(event.to()));
                 }
                 default -> throw new IllegalArgumentException(kind.token);
             }
@@ -632,10 +676,33 @@ final class Decide {
 
     /**
      * What a done writes into the instance's data: each item of its result but one named as an input, then the task's
-     * outputs, each worked out in the order of the file on the result, then the job's inputs, then the instance's data;
-     * or the incident of the first that gives no value.
+     * outputs, each worked out in the order of the file; or the incident of the first that gives no value. In an
+     * output, the name of one of the task's inputs gives the result's item of that name when the worker returned one,
+     * and the input otherwise; any other name gives the output written before it under that name, then the result's
+     * item, then the instance's. For a business error an event of the task catches, {@code caught} holds the error's
+     * code and detail under the event's items: they are written over the result's items of their names, and a name of
+     * no input reads them before the result's item.
      */
-    private static Worked outputs(Version version, Step task, JsonNode result, JsonNode job, JsonNode data) {
+    private static Worked outputs(Version version, Step task, JsonNode result, JsonNode job, JsonNode data,
+                                  ObjectNode caught) {
+        Set<String> inputs = new HashSet<>();
+        for (Step.Parameter input : task.inputs()) inputs.add(input.name());
+        ObjectNode items = taken(task, result);
+        if (caught != null) items.setAll(caught);
+        // The items hold the result but its inputs' names, a caught error's code and detail and each output so far over
+        // it: what a name of no input reads before the instance's data.
+        for (Step.Parameter output : task.outputs()) {
+            Result worked = WorkOut.of(version.node(output.body()), name -> value(
+                    inputs.contains(name) ? result != null && result.has(name) ? result.get(name) : job.get(name)
+                            : items.has(name) ? items.get(name) : data.get(name)));
+            if (worked instanceof NoValue none) return new Worked(null, noValue("output", output, task, none));
+            items.set(output.name(), item((Value) worked));
+        }
+        return new Worked(items, null);
+    }
+
+    /** What an instance takes of its job's result: each item but one named as an input of the task. */
+    private static ObjectNode taken(Step task, JsonNode result) {
         Set<String> inputs = new HashSet<>();
         for (Step.Parameter input : task.inputs()) inputs.add(input.name());
         ObjectNode items = JSON.createObjectNode();
@@ -644,14 +711,7 @@ final class Decide {
                 if (!inputs.contains(item.getKey())) items.set(item.getKey(), item.getValue());
             });
         }
-        for (Step.Parameter output : task.outputs()) {
-            Result worked = WorkOut.of(version.node(output.body()), name -> value(
-                    result != null && result.has(name) ? result.get(name)
-                            : inputs.contains(name) ? job.get(name) : data.get(name)));
-            if (worked instanceof NoValue none) return new Worked(null, noValue("output", output, task, none));
-            items.set(output.name(), item((Value) worked));
-        }
-        return new Worked(items, null);
+        return items;
     }
 
     /**
@@ -691,6 +751,21 @@ final class Decide {
         return item;
     }
 
+    /**
+     * What a catch writes of its error into the instance of {@code event}: the code, as text, under the event's code
+     * item, then the detail, as text, or the null with no type when the error has none, under its detail item; an
+     * event that names no item writes neither.
+     */
+    private static ObjectNode caught(Step.Catch event, JsonNode error) {
+        ObjectNode items = JSON.createObjectNode();
+        if (event.codeItem() != null) items.set(event.codeItem(), item(Value.text(error.get("errorCode").asText())));
+        if (event.detailItem() != null) {
+            items.set(event.detailItem(), item(error.has("errorDetail") ? Value.text(error.get("errorDetail").asText())
+                    : Value.NULL));
+        }
+        return items;
+    }
+
     private static String exhausted(String step) {
         return "The failure spent the last try of step " + step;
     }
@@ -699,10 +774,20 @@ final class Decide {
         return "The worker reported a business error that step " + step + " gives no path for";
     }
 
+    /** Why a calling instance past the most call steps an error's search asks was not asked: the longest such words. */
+    private static final String PAST_THE_CALLS_ASKED = "is more than " + Moves.CALLS_ASKED + " calls above the instance "
+            + "the error arose in";
+
+    /** The words an incident's reason gains when the search stopped at the calling instance {@code id}, and why. */
+    private static String notAsked(String id, String why) {
+        return "; the calling instance " + id + " was not asked: it " + why;
+    }
+
     /**
      * The largest record a decision writes, a job in Incident: its own fields, with the longest
      * identities and job type, then the instance's data up to the instance limit, a failure text up to its limit with
-     * each byte written as an escape of six, and a business error up to the command limit. A step's id, which the
+     * each byte written as an escape of six, a business error up to the command limit, and the calling instance its
+     * search did not ask, with the longest words its reason says of it. A step's id, which the
      * workflow gives, is not counted, nor a parameter's name and expression: a report whose record would not fit is refused when it is decided.
      */
     static long largestRecord(Decision.Limits limits) {
@@ -713,8 +798,8 @@ final class Decide {
                 .put("try", Integer.MAX_VALUE).put("triesLeft", Integer.MAX_VALUE).put("state", "INCIDENT")
                 .put("revision", Long.MAX_VALUE);
         job.putObject("data");
-        job.putObject("incident").put("code", "BUS_UNHANDLED_BPMN_ERROR").put("reason", unhandled(""))
-                .put("failureText", "").put("errorCode", "").put("errorDetail", "");
+        job.putObject("incident").put("code", "BUS_UNHANDLED_BPMN_ERROR")
+                .put("reason", unhandled("") + notAsked(instance, PAST_THE_CALLS_ASKED)).put("failureText", "").put("errorCode", "").put("errorDetail", "").put("notAsked", instance);
         return bytes(job).length + (long) limits.instance() + 6L * limits.failureText() + limits.command();
     }
 
@@ -863,10 +948,18 @@ final class Decide {
                     }
                     Version version = steps.version(instance.workflow(), instance.version());
                     Step at = version == null ? null : version.at(instance.step());
+                    Step.Catch event = version == null || at != null || instance.hasIncident() ? null
+                            : version.event(instance.step());
                     if (at != null && at.what() == Step.What.CALL) {
                         Moves moves = new Moves(made, found, steps, limits);
                         moves.track(instance.subject, next);
                         moves.lift(next, at);
+                    } else if (event != null) {
+                        // An error event that caught while the instance was restricted before its go on: the instance
+                        // moves on along the event's path now.
+                        Moves moves = new Moves(made, found, steps, limits);
+                        moves.track(instance.subject, next);
+                        moves.along(next, version, event);
                     }
                 }
                 case CANCEL -> {
@@ -891,7 +984,8 @@ final class Decide {
      * A go on: what the decision it names by its revision did not do, taken up at the instance it names, unless a later
      * decision changed that instance. An Active instance at a call with no
      * incident makes the call when none was made, and moves on from it when the call has ended, whose results the
-     * decision that ended it gave it; a cancel's go on ends the rest of the chain.
+     * decision that ended it gave it; an Active instance at an error event that caught moves on along the event's
+     * path; a cancel's go on ends the rest of the chain.
      */
     private static Decision goOn(Made made, JsonNode command, int size, Decision.Limits limits, Found found,
                                  Steps steps) {
@@ -922,6 +1016,13 @@ final class Decide {
             Version version = steps.version(instance.workflow(), instance.version());
             if (version == null) throw new IllegalStateException("The instance's version is not known");
             Step at = version.at(instance.step());
+            Step.Catch event = at != null || instance.hasIncident() ? null : version.event(instance.step());
+            if (event != null) {
+                // An error event that caught: the instance moves on along the event's path.
+                moves.along(next, version, event);
+                return made.carriedOut(outcome -> {
+                });
+            }
             if (at == null || at.what() != Step.What.CALL || instance.hasIncident()) {
                 return made.refused(INVALID_STATE, "The instance stands at no call to make or to move on from");
             }
@@ -1075,6 +1176,24 @@ final class Decide {
         private boolean caller = true;
         private int count;
 
+        /** The most call steps an error is asked at above the instance it arose in. */
+        private static final int CALLS_ASKED = 64;
+
+        /** What {@link #thrown} gives when the catch would take the error's own instance over the instance limit. */
+        static final ObjectNode OVER = JSON.createObjectNode();
+
+        /** A calling instance an error is asked at, as the decision holds it, and the call step it stands at. */
+        private record Above(ObjectNode node, Step call) {
+        }
+
+        /**
+         * What an error's search above its instance found: the calling instances asked, from the lowest up, and the
+         * event of the last one's call step that catches; or no event, with the calling instance that was not asked
+         * and why, when the search stopped at one.
+         */
+        private record Asked(List<Above> above, Step.Catch event, String notAsked, String why) {
+        }
+
         Moves(Made made, Found found, Steps steps, Decision.Limits limits) {
             this.made = made;
             this.found = found;
@@ -1158,9 +1277,21 @@ final class Decide {
                 }
                 case CALL -> call(node, at);
                 case END -> {
-                    node.put("step", at.id()).put("state", "COMPLETE");
-                    write(node);
-                    ended(node);
+                    node.put("step", at.id());
+                    if (at.error() == null) {
+                        node.put("state", "COMPLETE");
+                        write(node);
+                        ended(node);
+                        break;
+                    }
+                    // An error end event: the instance stands at it, and its error is decided here. The incident
+                    // carries the error's code; the detail is what a catch writes.
+                    ObjectNode kept = JSON.createObjectNode().put("errorCode", at.error().code());
+                    ObjectNode error = kept.deepCopy();
+                    if (at.error().detail() != null) error.put("errorDetail", at.error().detail());
+                    ObjectNode incident = thrown(node, (ObjectNode) node.get("data"), error, kept, null,
+                            "The error end event " + at.id() + " gave an error that no error event catches");
+                    if (incident != null) incident(node, incident);
                 }
                 default -> throw new IllegalStateException("The instance stands at no step it can wait at");
             }
@@ -1265,6 +1396,122 @@ final class Decide {
             write(node);
             track("rec." + made.part + ".inst." + calledId + "." + step.workflow(), called);
             enter(called, version, first);
+        }
+
+        /**
+         * The instance moves on along the path of {@code event}, the error event of a call that caught, at which it
+         * stands: this decision's one calling instance moved on.
+         */
+        void along(ObjectNode node, Version version, Step.Catch event) {
+            caller = false;
+            enter(node, version, version.at(event.to()));
+        }
+
+        /** The calling instance {@code id} of an error's search: asked for with its version when not held. */
+        private ObjectNode above(String id) {
+            if (!nodes.containsKey(id) && !found.instances().containsKey(id)) throw new More(Needs.above(id));
+            return node(id);
+        }
+
+        /**
+         * Asks an error of {@code code} at the call steps above {@code lowest}, the instance it arose in, one after
+         * another: the call step that called it, then the one that called that instance, and so on, up to the first
+         * whose event catches, to a calling instance that is not asked — not Active, not there, or past the most call
+         * steps asked — or to an instance no other called.
+         */
+        private Asked ask(ObjectNode lowest, String code) {
+            List<Above> above = new ArrayList<>();
+            ObjectNode below = lowest;
+            while (below.has("callingInstance")) {
+                String id = below.get("callingInstance").asText();
+                if (above.size() == CALLS_ASKED) {
+                    return new Asked(above, null, id, PAST_THE_CALLS_ASKED);
+                }
+                ObjectNode node = above(id);
+                if (node == null) return new Asked(above, null, id, "is not there");
+                String state = node.get("state").asText();
+                if (!state.equals("ACTIVE")) return new Asked(above, null, id, "is " + named(state));
+                Version version = version(node.get("workflow").asText(), node.get("version").asLong());
+                Step at = version.at(node.get("step").asText());
+                if (at == null || at.what() != Step.What.CALL) {
+                    throw new IllegalStateException("The calling instance stands at no call");
+                }
+                above.add(new Above(node, at));
+                Step.Catch event = Version.catching(at, code);
+                if (event != null) return new Asked(above, event, null, null);
+                below = node;
+            }
+            return new Asked(above, null, null, null);
+        }
+
+        /**
+         * Decides an error that arose in the instance {@code lowest} and that no event of its own step catches: the
+         * search above, what the catch would write into each instance from the lowest up, and the catch when every
+         * instance stays within the instance limit. The catch ends {@code lowest}, with {@code data}, and every
+         * instance below the catching call step, each with its call's camunda:out copies; it leaves the catching
+         * instance Active at the event, with its copies, the code and the detail, its call link removed, and gives
+         * the go on that moves it on. A business error's {@code job} is then Error caught.
+         *
+         * @param data  the data of {@code lowest} as the catch would leave it: with the worker's data for a business
+         *              error, measured against the instance limit; its own for an error end event
+         * @param error the error as a catch writes it: its code, and its detail when it has one
+         * @param kept  what an incident keeps of the error
+         * @param job   a business error's job, or null for an error end event
+         * @param none  the reason's words when no event catches
+         * @return null when the catch is made; {@link #OVER} when a business error's own instance would be over the
+         * instance limit; otherwise the incident of the place the error arose, with nothing written
+         */
+        ObjectNode thrown(ObjectNode lowest, ObjectNode data, ObjectNode error, ObjectNode kept, Job job, String none) {
+            Asked asked = ask(lowest, error.get("errorCode").asText());
+            if (asked.event() == null) {
+                ObjectNode incident = JSON.createObjectNode().put("code", "BUS_UNHANDLED_BPMN_ERROR")
+                        .put("reason", none + (asked.notAsked() == null ? "" : notAsked(asked.notAsked(), asked.why())));
+                incident.setAll(kept);
+                if (asked.notAsked() != null) incident.put("notAsked", asked.notAsked());
+                return incident;
+            }
+            if (job != null && over(data, limits.instance())) return OVER;
+            // Each instance above as the catch would leave it: its call's copies from the instance below as it would
+            // then be, and in the catching one the code and the detail. The same items, never copied.
+            List<ObjectNode> written = new ArrayList<>();
+            ObjectNode from = data;
+            for (Above calling : asked.above()) {
+                ObjectNode into = JSON.createObjectNode();
+                into.setAll((ObjectNode) calling.node().get("data"));
+                copy(calling.call().out(), from, into);
+                if (written.size() == asked.above().size() - 1) into.setAll(caught(asked.event(), error));
+                if (over(into, limits.instance())) {
+                    ObjectNode incident = JSON.createObjectNode().put("code", "VAL_VARIABLE_MAP_TOO_LARGE")
+                            .put("reason", "The catch of the error at the error event " + asked.event().event()
+                                    + " would take an instance above the one the error arose in over the instance "
+                                    + "limit of " + limits.instance() + " bytes");
+                    incident.setAll(kept);
+                    return incident;
+                }
+                written.add(into);
+                from = into;
+            }
+            // The catch is made: the instances from the lowest up, a business error's job after its instance.
+            lowest.set("data", data);
+            write(lowest.put("state", "TERMINATED"));
+            if (job != null) {
+                ObjectNode finished = job.next(made.position).put("state", "ERROR_CAUGHT");
+                finished.set("error", error);
+                made.write(job.subject, bytes(finished));
+            }
+            for (int k = 0; k < written.size(); k++) {
+                ObjectNode node = asked.above().get(k).node();
+                node.set("data", written.get(k));
+                if (k < written.size() - 1) {
+                    write(node.put("state", "TERMINATED"));
+                    continue;
+                }
+                node.put("step", asked.event().event());
+                node.remove("calledInstance");
+                write(node);
+                made.goOn(node.get("id").asText());
+            }
+            return null;
         }
 
         /**

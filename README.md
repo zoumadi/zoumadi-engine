@@ -7,9 +7,10 @@ callers and operators are programs of their own that send commands through the b
 libraries. The engine reads Camunda 7 BPMN with the CIBSeven model library and runs it unmodified, within the subset
 it supports.
 
-This is a pre-release, 0.3.0. The engine runs workflows of external service tasks (`camunda:type="external"` with a
-`camunda:topic`), with their input and output parameters, call activities and exclusive gateways, whose conditions
-choose a path, from the start event to an end event; a workflow file with anything else is refused when it is loaded,
+This is a pre-release, 0.4.0. The engine runs workflows of external service tasks (`camunda:type="external"` with a
+`camunda:topic`), with their input and output parameters, call activities, exclusive gateways, whose conditions
+choose a path, and the paths of errors, error events on a service task or a call and error end events, from the start
+event to an end event; a workflow file with anything else is refused when it is loaded,
 naming the element and what to change. No Maven artifact or container image is published: build them from this
 repository.
 
@@ -48,7 +49,7 @@ in the same commit. Applications build and install the libraries locally (`mvn i
 The image is one NATS server and the engine program beside it, which start and stop together:
 
 ```sh
-make package image IMAGE=zoumadi:0.3.0
+make package image IMAGE=zoumadi:0.4.0
 ```
 
 Built from a fresh clone of a commit, on Docker's containerd image store and with Maven run by the same JDK release,

@@ -72,7 +72,8 @@ final class Store implements Reads.Last {
         Found found = Reads.found(part, Decide.needs(part, subject, bytes, limits), versions, this);
         Decision decision = Decide.of(part, position, subject, bytes, head, limits, found, versions);
         for (int rounds = 1; decision.more() != null; rounds++) {
-            if (rounds > 16) throw new AssertionError("The decision keeps asking for more: " + decision.more());
+            // An error asks one calling instance at a time, 64 at most, beside what a decision asked before.
+            if (rounds > 80) throw new AssertionError("The decision keeps asking for more: " + decision.more());
             found = found.with(Reads.found(part, decision.more(), versions, this));
             decision = Decide.of(part, position, subject, bytes, head, limits, found, versions);
         }

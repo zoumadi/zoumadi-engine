@@ -24,6 +24,7 @@ import java.time.Duration;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -42,8 +43,9 @@ import java.util.regex.Pattern;
  * fails, in the load's order: over the file's elements in the order they stand in it, each element's checks in the order
  * of the codes {@code VAL_UNSAFE_PROCESS_ID}, {@code VAL_BPMN_PARSE_FAILED}, {@code VAL_BPMN_DIALECT_VIOLATION},
  * {@code VAL_EXPRESSION_UNSUPPORTED}, {@code VAL_TOPIC_RESERVED}, {@code VAL_TOPIC_INVALID_GRAMMAR}; then the paths
- * its steps stand on, and last the loops of gateways only. It reads only the file it is given: never the broker, and
- * never another file.
+ * its steps stand on, and last the loops of gateways only. The file's errors, the error events on its tasks and calls
+ * and its error end events are read with their steps. It reads only the file it is given: never the broker, and never
+ * another file.
  */
 public final class WorkflowReader {
 
@@ -264,6 +266,24 @@ public final class WorkflowReader {
         private final Map<String, Element> mappings = new HashMap<>();
         private final Map<String, List<Step.Copy>> ins = new HashMap<>();
         private final Map<String, List<Step.Copy>> outs = new HashMap<>();
+        /** The file's errors by their ids: an event may name one that stands after it in the file. */
+        private final Map<String, Element> errors = new HashMap<>();
+        /** The kind of each element of the process, by its id, once an error event asks for the step it is on. */
+        private Map<String, String> kinds;
+        /** The error events by their ids, in the order of the file, each as it was read but for its path. */
+        private final Map<String, Caught> events = new LinkedHashMap<>();
+        /** Each step with a code an error event on it catches, the code null for every code: of one step no two the same. */
+        private final Set<List<String>> catching = new HashSet<>();
+        /** Each step's error events in the order of the file, by the step's id, once the steps are formed. */
+        private Map<String, List<Step.Catch>> catches;
+        /** The step each error event's path leads to, by the event's id. */
+        private final Map<String, String> leads = new HashMap<>();
+        /** The error each error end event gives, by the end event's id. */
+        private final Map<String, Step.EndError> thrown = new HashMap<>();
+
+        /** An error event as its element gives it: the step it is on, the code it catches or null, the items it names. */
+        private record Caught(Element element, String on, String code, String codeItem, String detailItem) {
+        }
 
         Walk(int place, Document document) {
             this.place = place;
@@ -278,8 +298,12 @@ public final class WorkflowReader {
             attributes(definitions, Set.of("id", "name", "targetNamespace", "exporter", "exporterVersion"), Set.of(),
                     "the definitions");
             for (Element child : children(definitions)) {
+                if (is(child, BPMN, "error") && child.hasAttribute("id")) errors.putIfAbsent(child.getAttribute("id"), child);
+            }
+            for (Element child : children(definitions)) {
                 if (is(child, BPMNDI, "BPMNDiagram")) continue;
                 if (is(child, BPMN, "process")) process(child);
+                else if (is(child, BPMN, "error")) error(child);
                 else throw outside(child, null);
             }
             if (process == null) {
@@ -309,12 +333,136 @@ public final class WorkflowReader {
                 if (is(child, BPMN, "startEvent") || is(child, BPMN, "endEvent") || is(child, BPMN, "serviceTask")
                         || is(child, BPMN, "callActivity") || is(child, BPMN, "exclusiveGateway")) {
                     step(child);
+                } else if (is(child, BPMN, "boundaryEvent")) {
+                    event(child);
                 } else if (is(child, BPMN, "sequenceFlow")) {
                     flow(child);
                 } else {
                     throw outside(child, null);
                 }
             }
+        }
+
+        /** An error of the file: a code of at least one character or none, and a fixed detail. */
+        private void error(Element element) throws Refusal {
+            attributes(element, Set.of("id", "name", "errorCode"), Set.of("errorMessage"), named(element));
+            for (Element child : children(element)) {
+                if (!is(child, BPMN, "documentation")) throw outside(child, element);
+            }
+            String where = "The " + named(element) + of();
+            if (element.hasAttribute("errorCode") && element.getAttribute("errorCode").isEmpty()) {
+                throw new Refusal(workflow, DIALECT, where + " has an empty code; give it a code of at least one "
+                        + "character, or remove errorCode");
+            }
+            if (element.getAttributeNS(CAMUNDA, "errorMessage").contains("${")) {
+                throw new Refusal(workflow, DIALECT, where + " has a message that holds ${, which the product does not "
+                        + "work out; write a fixed text");
+            }
+        }
+
+        /**
+         * An error event: a boundary event on a service task or a call, interrupting, with one error event definition.
+         * It catches the code of the error it names, or every code when it names none or one with no code; of one step
+         * no two catch the same.
+         */
+        private void event(Element element) throws Refusal {
+            String id = element.getAttribute("id");
+            String where = "The " + named(element) + of();
+            attributes(element, Set.of("id", "name", "attachedToRef", "cancelActivity"), Set.of("asyncBefore", "asyncAfter"),
+                    named(element));
+            if (id.isEmpty()) throw new Refusal(workflow, DIALECT, where + " has no id; give it one");
+            Element definition = definition(element, where);
+            if (definition == null) {
+                throw new Refusal(workflow, DIALECT, where + " has no trigger; give it one error event definition, or "
+                        + "remove it");
+            }
+            if (kinds == null) {
+                kinds = new HashMap<>();
+                for (Element child : children(process)) {
+                    if (BPMN.equals(child.getNamespaceURI())) kinds.put(child.getAttribute("id"), child.getLocalName());
+                }
+            }
+            String on = element.getAttribute("attachedToRef");
+            if (!"serviceTask".equals(kinds.get(on)) && !"callActivity".equals(kinds.get(on))) {
+                throw new Refusal(workflow, DIALECT, where + " is on no service task and no call; attach it to one, or "
+                        + "remove it");
+            }
+            String interrupts = element.getAttribute("cancelActivity");
+            if (interrupts.equals("false") || interrupts.equals("0")) {
+                throw new Refusal(workflow, DIALECT, where + " does not interrupt its step; remove cancelActivity, an "
+                        + "error event ends the step it is on");
+            }
+            String code = null;
+            if (definition.hasAttribute("errorRef")) {
+                Element error = errors.get(definition.getAttribute("errorRef"));
+                if (error == null) {
+                    throw new Refusal(workflow, DIALECT, where + " names an error the file does not hold; name one of "
+                            + "the file's errors in errorRef, or remove errorRef to catch every code");
+                }
+                if (error.hasAttribute("errorCode")) code = error.getAttribute("errorCode");
+            }
+            String codeItem = item(definition, "errorCodeVariable", where);
+            String detailItem = item(definition, "errorMessageVariable", where);
+            if (!catching.add(Arrays.asList(on, code))) {
+                // The code is not repeated: a reason quotes no text of an error.
+                throw new Refusal(workflow, DIALECT, where + (code == null ? " is its step's second error event that "
+                        + "catches every code" : " is its step's second error event for one code") + "; keep one of "
+                        + "the two");
+            }
+            events.put(id, new Caught(element, on, code, codeItem, detailItem));
+        }
+
+        /**
+         * The one error event definition of an event, or null when it holds none; anything else it holds, and a second
+         * definition, are refused.
+         */
+        private Element definition(Element event, String where) throws Refusal {
+            Element definition = null;
+            for (Element child : children(event)) {
+                if (is(child, BPMN, "documentation") || is(child, BPMN, "incoming") || is(child, BPMN, "outgoing")) {
+                    continue;
+                }
+                if (!is(child, BPMN, "errorEventDefinition")) throw outside(child, event);
+                if (definition != null) {
+                    throw new Refusal(workflow, DIALECT, where + " has a second error event definition; keep one");
+                }
+                definition = child;
+            }
+            if (definition == null) return null;
+            attributes(definition, Set.of("id", "errorRef"), Set.of("errorCodeVariable", "errorMessageVariable"),
+                    "the error event definition of " + named(event));
+            for (Element child : children(definition)) throw outside(child, event);
+            return definition;
+        }
+
+        /** The item an error event names in {@code attribute}, or null when it names none. */
+        private String item(Element definition, String attribute, String where) throws Refusal {
+            if (!definition.hasAttributeNS(CAMUNDA, attribute)) return null;
+            String item = definition.getAttributeNS(CAMUNDA, attribute);
+            if (!ITEM.matcher(item).matches()) {
+                throw new Refusal(workflow, DIALECT, where + " names in camunda:" + attribute + " an item that breaks the "
+                        + "data name rule; name it with " + ITEM_RULE);
+            }
+            return item;
+        }
+
+        /** An error end event: it names an error of the file that has a code; the items it names are not read. */
+        private void thrown(Element end, Element definition, String where) throws Refusal {
+            Element error = errors.get(definition.getAttribute("errorRef"));
+            if (!definition.hasAttribute("errorRef")) {
+                throw new Refusal(workflow, DIALECT, "The " + where + " names no error; name in errorRef one of the "
+                        + "file's errors that has a code");
+            }
+            if (error == null) {
+                throw new Refusal(workflow, DIALECT, "The " + where + " names an error the file does not hold; name in "
+                        + "errorRef one of the file's errors that has a code");
+            }
+            if (!error.hasAttribute("errorCode")) {
+                throw new Refusal(workflow, DIALECT, "The " + where + " names an error with no code; give that error a "
+                        + "code, or name another");
+            }
+            thrown.put(end.getAttribute("id"), new Step.EndError(error.getAttribute("errorCode"),
+                    error.hasAttributeNS(CAMUNDA, "errorMessage") ? error.getAttributeNS(CAMUNDA, "errorMessage") : null));
         }
 
         /** A step's checks: its called workflow's name, then what it holds, then what it is, then its job type. */
@@ -343,15 +491,20 @@ public final class WorkflowReader {
                 }
                 start = id;
             }
-            if (kind.equals("endEvent")) ends.add(id);
-            for (Element child : children(element)) {
-                if (is(child, BPMN, "documentation") || is(child, BPMN, "incoming") || is(child, BPMN, "outgoing")) {
-                    continue;
-                }
-                if (is(child, BPMN, "extensionElements") && (kind.equals("serviceTask") || kind.equals("callActivity"))) {
-                    extensions(child, element);
-                } else {
-                    throw outside(child, element);
+            if (kind.equals("endEvent")) {
+                ends.add(id);
+                Element definition = definition(element, "The " + where);
+                if (definition != null) thrown(element, definition, where);
+            } else {
+                for (Element child : children(element)) {
+                    if (is(child, BPMN, "documentation") || is(child, BPMN, "incoming") || is(child, BPMN, "outgoing")) {
+                        continue;
+                    }
+                    if (is(child, BPMN, "extensionElements") && (kind.equals("serviceTask") || kind.equals("callActivity"))) {
+                        extensions(child, element);
+                    } else {
+                        throw outside(child, element);
+                    }
                 }
             }
             steps.put(id, element);
@@ -579,8 +732,9 @@ public final class WorkflowReader {
         /**
          * The paths out of each step, in the order of the file. Each joins two steps; a task, a call and the start event
          * have one, with no condition; of a gateway with more than one, each has a condition but its default; an end
-         * event has none. Every step stands on a path from the start event to an end event, and no loop is of gateways
-         * only.
+         * event has none. An error event has one path out, to a step and with no condition, and none in; its path is not
+         * one of the step it is on, and a step it leads to is on a path from the start event when that step is. Every
+         * step stands on a path from the start event to an end event, and no loop is of gateways only.
          */
         private Map<String, List<Element>> paths() throws Refusal {
             if (start == null) {
@@ -598,11 +752,27 @@ public final class WorkflowReader {
             for (Element flow : flows) {
                 String source = flow.getAttribute("sourceRef");
                 String target = flow.getAttribute("targetRef");
+                if (events.containsKey(source) || events.containsKey(target)) {
+                    caught(flow, source, target);
+                    continue;
+                }
                 path(flow, source, target, leaving.get(source), out.containsKey(source));
                 out.computeIfAbsent(source, id -> new ArrayList<>()).add(flow);
                 from.computeIfAbsent(target, id -> new ArrayList<>()).add(source);
             }
-            Set<String> reached = reached(Set.of(start), id -> targets(out, id));
+            Map<String, List<String>> caught = new HashMap<>();
+            for (Map.Entry<String, Caught> event : events.entrySet()) {
+                if (!leads.containsKey(event.getKey())) {
+                    throw new Refusal(workflow, DIALECT, "The " + named(event.getValue().element()) + of() + " has no path "
+                            + "out; join it to the step that goes on after its error");
+                }
+                caught.computeIfAbsent(event.getValue().on(), id -> new ArrayList<>()).add(leads.get(event.getKey()));
+            }
+            Set<String> reached = reached(Set.of(start), id -> {
+                List<String> next = targets(out, id);
+                next.addAll(caught.getOrDefault(id, List.of()));
+                return next;
+            });
             Set<String> ending = reached(ends, id -> from.getOrDefault(id, List.of()));
             for (Map.Entry<String, Element> step : steps.entrySet()) {
                 String where = "The " + named(step.getValue()) + of();
@@ -622,6 +792,31 @@ public final class WorkflowReader {
             }
             loop(out);
             return out;
+        }
+
+        /** A path that leaves an error event or leads into one: the event's one path out, to a step, with no condition. */
+        private void caught(Element flow, String source, String target) throws Refusal {
+            String where = "The " + named(flow) + of();
+            if (events.containsKey(target)) {
+                throw new Refusal(workflow, DIALECT, "The " + named(events.get(target).element()) + of() + " has a path in; "
+                        + "remove that path, an error event is entered only by an error of its step");
+            }
+            if (!steps.containsKey(target)) {
+                throw new Refusal(workflow, DIALECT, where + " does not join two steps; join the error event to a step "
+                        + "with it, or remove it");
+            }
+            if (target.equals(start)) {
+                throw new Refusal(workflow, DIALECT, where + " leads into the start event " + start + "; remove "
+                        + "it, the start event is the first step");
+            }
+            if (conditions.containsKey(flow)) {
+                throw new Refusal(workflow, DIALECT, where + " has a condition and does not leave an exclusive gateway; "
+                        + "remove the condition, or choose the path at an exclusive gateway");
+            }
+            if (leads.put(source, target) != null) {
+                throw new Refusal(workflow, DIALECT, "The " + named(events.get(source).element()) + of() + " has more than "
+                        + "one path out; keep one");
+            }
         }
 
         /** One path's checks, by the step it leaves, which {@code leaving} paths leave, one before it when {@code more}. */
@@ -730,8 +925,18 @@ public final class WorkflowReader {
         }
 
         private Step form(String id, Map<String, List<Element>> out) {
-            if (ends.contains(id)) return Step.end(id);
-            if (formed.containsKey(id)) return formed.get(id).to(targets(out, id).get(0));
+            if (ends.contains(id)) return Step.end(id, thrown.get(id));
+            if (formed.containsKey(id)) {
+                if (catches == null) {
+                    catches = new HashMap<>();
+                    for (Map.Entry<String, Caught> event : events.entrySet()) {
+                        Caught read = event.getValue();
+                        catches.computeIfAbsent(read.on(), on -> new ArrayList<>()).add(new Step.Catch(event.getKey(),
+                                read.code(), leads.get(event.getKey()), read.codeItem(), read.detailItem()));
+                    }
+                }
+                return formed.get(id).to(targets(out, id).get(0)).catching(catches.getOrDefault(id, List.of()));
+            }
             List<Step.Path> paths = new ArrayList<>();
             for (Element flow : out.get(id)) {
                 paths.add(new Step.Path(flow.getAttribute("id"), flow.getAttribute("targetRef"), conditions.get(flow)));

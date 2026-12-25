@@ -456,6 +456,28 @@ class WorkflowReaderTest {
     }
 
     @Test
+    void aFileOfManyErrorEventsIsReadInTimeWithItsSize() {
+        // More error events than a load of the default limits holds, so that a time that grew with the square of their
+        // number would pass the bound: on one task, each for a code of its own, and one on each of as many tasks in a row.
+        int count = 80_000;
+        StringBuilder errors = new StringBuilder();
+        StringBuilder one = new StringBuilder("<bpmn:startEvent id=\"Start\"/>" + task("T", "t") + "<bpmn:endEvent id=\"End\"/>"
+                + flow("in", "Start", "T") + flow("out", "T", "End"));
+        StringBuilder row = new StringBuilder("<bpmn:startEvent id=\"Start\"/><bpmn:endEvent id=\"End\"/>"
+                + flow("in", "Start", "T0"));
+        for (int k = 0; k < count; k++) {
+            errors.append(error("E" + k, " errorCode=\"c" + k + "\""));
+            one.append(caught("B" + k, "T", " errorRef=\"E" + k + "\"")).append(flow("b" + k, "B" + k, "End"));
+            row.append(task("T" + k, "t")).append(caught("B" + k, "T" + k, "")).append(flow("b" + k, "B" + k, "End"))
+                    .append(flow("f" + k, "T" + k, k + 1 < count ? "T" + (k + 1) : "End"));
+        }
+        assertEquals(count, org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(20),
+                () -> read(file(errors + process("w", one.toString())))).steps().get(0).catches().size());
+        assertEquals(count + 1, org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(20),
+                () -> read(file(process("w", row.toString())))).steps().size());
+    }
+
+    @Test
     void aServiceTasksParametersAreReadInTheOrderOfTheFile() {
         Step task = read(workflow("w", task("A", "a", "R5/PT1S", "<camunda:inputOutput>"
                 + "<camunda:inputParameter name=\"text\">a text</camunda:inputParameter>"
@@ -511,6 +533,151 @@ class WorkflowReaderTest {
     }
 
     // ---- files ---------------------------------------------------------------------------------------------------
+
+    @Test
+    void errorsErrorEventsAndErrorEndEventsAreReadIntoTheFormInTheOrderOfTheFile() {
+        // The events stand before their steps and one error before the process, the others after it; what is read
+        // with no effect: an error's name, an event's name, documentation and references to its path, the id of its
+        // definition, and the items an error end event names, whatever they hold.
+        String file = file(error("refused", " name=\"Refused\" errorCode=\"REFUSED\"")
+                + process("orders", caught("Any", "Check", "")
+                + "<bpmn:boundaryEvent id=\"Refused\" name=\"Refused?\" attachedToRef=\"Check\" cancelActivity=\"true\" "
+                + "camunda:asyncBefore=\"true\"><bpmn:documentation>The carrier said no</bpmn:documentation>"
+                + "<bpmn:outgoing>f5</bpmn:outgoing><bpmn:errorEventDefinition id=\"Definition\" errorRef=\"refused\" "
+                + "camunda:errorCodeVariable=\"refusal\" camunda:errorMessageVariable=\"refusalText\"/></bpmn:boundaryEvent>"
+                + "<bpmn:startEvent id=\"Start\"/>" + task("Check", "check")
+                + "<bpmn:callActivity id=\"Pay\" calledElement=\"billing\"/>"
+                + caught("PayFailed", "Pay", " errorRef=\"uncoded\" camunda:errorCodeVariable=\"code\"")
+                + "<bpmn:endEvent id=\"End\"/>"
+                + "<bpmn:endEvent id=\"Lost\"><bpmn:incoming>f5</bpmn:incoming><bpmn:errorEventDefinition id=\"Thrown\" "
+                + "errorRef=\"lost\" camunda:errorCodeVariable=\"\" camunda:errorMessageVariable=\"a&#9;b\"/></bpmn:endEvent>"
+                + thrown("Gone", "gone")
+                + flow("f1", "Start", "Check") + flow("f2", "Check", "Pay") + flow("f3", "Pay", "End")
+                + flow("f4", "Any", "End") + flow("f5", "Refused", "Lost") + flow("f6", "PayFailed", "Gone"))
+                + error("lost", " errorCode=\"ORDER_LOST\" camunda:errorMessage=\"The order is lost\"")
+                + error("gone", " errorCode=\"GONE\"") + error("uncoded", " name=\"Any error\""));
+        assertEquals(List.of(
+                Step.task("Check", "check", 3, Duration.ofSeconds(10)).to("Pay").catching(List.of(
+                        new Step.Catch("Any", null, "End", null, null),
+                        new Step.Catch("Refused", "REFUSED", "Lost", "refusal", "refusalText"))),
+                Step.call("Pay", "billing", Step.Binding.LATEST, null).to("End").catching(List.of(
+                        new Step.Catch("PayFailed", null, "Gone", "code", null))),
+                Step.end("End"), Step.end("Lost", new Step.EndError("ORDER_LOST", "The order is lost")),
+                Step.end("Gone", new Step.EndError("GONE", null))), read(file).steps());
+        // Two steps may each catch one code, and one step two codes.
+        assertEquals(2, read(guarded(error("x", " errorCode=\"X\"") + error("y", " errorCode=\"Y\""),
+                caught("E1", "A", " errorRef=\"x\"") + caught("E2", "A", " errorRef=\"y\"") + flow("f3", "E1", "End")
+                        + flow("f4", "E2", "End"))).steps().get(0).catches().size());
+    }
+
+    @Test
+    void anErrorEndEventIsAnEndEventForThePathsAndAnErrorEventsPathIsNotItsStepsOwn() {
+        // A workflow whose only end event is an error end event is read.
+        String only = file(error("lost", " errorCode=\"LOST\"") + process("w", "<bpmn:startEvent id=\"Start\"/>"
+                + task("A", "a") + thrown("Lost", "lost") + flow("f1", "Start", "A") + flow("f2", "A", "Lost")));
+        assertEquals(List.of(Step.task("A", "a", 3, Duration.ofSeconds(10)).to("Lost"),
+                Step.end("Lost", new Step.EndError("LOST", null))), read(only).steps());
+        // No path leaves it.
+        dialect(only.replace("</bpmn:process>", task("B", "b") + flow("f3", "Lost", "B") + flow("f4", "B", "Lost")
+                + "</bpmn:process>"), "f3");
+        // A step only an error event's path leads to is on a path from the start event.
+        String caught = guarded(error("x", " errorCode=\"X\""), caught("E", "A", " errorRef=\"x\"") + task("B", "b")
+                + flow("f3", "E", "B") + flow("f4", "B", "End"));
+        assertEquals(List.of(Step.task("A", "a", 3, Duration.ofSeconds(10)).to("End").catching(List.of(
+                        new Step.Catch("E", "X", "B", null, null))), Step.end("End"),
+                Step.task("B", "b", 3, Duration.ofSeconds(10)).to("End")), read(caught).steps());
+        // The event's path is not its step's own: the step still needs its one path out.
+        dialect(caught.replace(flow("f2", "A", "End"), ""), "serviceTask A");
+    }
+
+    @Test
+    void anErrorAnErrorEventOrAnErrorEndEventTheProductDoesNotRunIsRefusedAtItsElementNamingIt() {
+        String x = error("x", " errorCode=\"X\"");
+        String path = flow("f3", "E", "End");
+        String[][] cases = {
+                // An error event on anything but a service task or a call, or on nothing of the file.
+                {file(x + process("w", "<bpmn:startEvent id=\"Start\"/>" + gateway("G", "") + caught("E", "G", " errorRef=\"x\"")
+                        + "<bpmn:endEvent id=\"End\"/>" + flow("f1", "Start", "G") + flow("f2", "G", "End") + path)),
+                        "boundaryEvent E"},
+                {guarded(x, caught("E", "End", " errorRef=\"x\"") + path), "boundaryEvent E"},
+                {guarded(x, caught("E", "Nothing", " errorRef=\"x\"") + path), "boundaryEvent E"},
+                // One that does not interrupt its step.
+                {guarded(x, "<bpmn:boundaryEvent id=\"E\" attachedToRef=\"A\" cancelActivity=\"false\">"
+                        + "<bpmn:errorEventDefinition errorRef=\"x\"/></bpmn:boundaryEvent>" + path), "boundaryEvent E"},
+                // An event with another trigger, with none, or with two.
+                {guarded(x, "<bpmn:boundaryEvent id=\"E\" attachedToRef=\"A\"><bpmn:timerEventDefinition id=\"T\"/>"
+                        + "</bpmn:boundaryEvent>" + path), "boundaryEvent E"},
+                {guarded(x, "<bpmn:boundaryEvent id=\"E\" attachedToRef=\"A\"/>" + path), "boundaryEvent E"},
+                {guarded(x, "<bpmn:boundaryEvent id=\"E\" attachedToRef=\"A\"><bpmn:errorEventDefinition errorRef=\"x\"/>"
+                        + "<bpmn:errorEventDefinition/></bpmn:boundaryEvent>" + path), "boundaryEvent E"},
+                {guarded(x, "<bpmn:boundaryEvent attachedToRef=\"A\"><bpmn:errorEventDefinition errorRef=\"x\"/>"
+                        + "</bpmn:boundaryEvent>"), "boundaryEvent"},
+                // A step's second event of one code, by one error or by two; its second that catches every code.
+                {guarded(x, caught("E", "A", " errorRef=\"x\"") + caught("E2", "A", " errorRef=\"x\"") + path
+                        + flow("f4", "E2", "End")), "boundaryEvent E2"},
+                {guarded(x + error("y", " errorCode=\"X\""), caught("E", "A", " errorRef=\"x\"")
+                        + caught("E2", "A", " errorRef=\"y\"") + path + flow("f4", "E2", "End")), "boundaryEvent E2"},
+                {guarded(error("none", ""), caught("E", "A", "") + caught("E2", "A", " errorRef=\"none\"") + path
+                        + flow("f4", "E2", "End")), "boundaryEvent E2"},
+                // An event that names no error of the file.
+                {guarded(x, caught("E", "A", " errorRef=\"other\"") + path), "boundaryEvent E"},
+                {guarded(x, thrown("Lost", "other") + caught("E", "A", " errorRef=\"x\"") + flow("f3", "E", "Lost")),
+                        "endEvent Lost"},
+                // An error end event that names no error, or one with no code.
+                {guarded(x, "<bpmn:endEvent id=\"Lost\"><bpmn:errorEventDefinition/></bpmn:endEvent>"
+                        + caught("E", "A", " errorRef=\"x\"") + flow("f3", "E", "Lost")), "endEvent Lost"},
+                {guarded(x + error("none", ""), thrown("Lost", "none") + caught("E", "A", " errorRef=\"x\"")
+                        + flow("f3", "E", "Lost")), "endEvent Lost"},
+                {guarded(x, "<bpmn:endEvent id=\"Lost\"><bpmn:errorEventDefinition errorRef=\"x\"/>"
+                        + "<bpmn:errorEventDefinition errorRef=\"x\"/></bpmn:endEvent>" + caught("E", "A", " errorRef=\"x\"")
+                        + flow("f3", "E", "Lost")), "endEvent Lost"},
+                // An error whose code is empty, or whose fixed detail holds an expression's opening, named by no event.
+                {guarded(error("bad", " errorCode=\"\""), ""), "error bad"},
+                {guarded(error("bad", " errorCode=\"X\" camunda:errorMessage=\"Order ${order} is lost\""), ""), "error bad"},
+                {guarded(error("bad", " camunda:errorMessage=\"${\""), ""), "error bad"},
+                {guarded(error("bad", " errorCode=\"X\" structureRef=\"t\""), ""), "error bad"},
+                // An item an error event names outside the data name rule.
+                {guarded(x, caught("E", "A", " errorRef=\"x\" camunda:errorCodeVariable=\"\"") + path), "boundaryEvent E"},
+                {guarded(x, caught("E", "A", " errorRef=\"x\" camunda:errorMessageVariable=\"a&#9;b\"") + path),
+                        "boundaryEvent E"},
+                {guarded(x, caught("E", "A", " errorRef=\"x\" camunda:expression=\"${a}\"") + path), "boundaryEvent E"},
+        };
+        for (String[] c : cases) dialect(c[0], c[1]);
+    }
+
+    @Test
+    void anErrorEventWithTheIdOfAnotherElementOfItsFileIsNotBpmnTheLibraryReads() {
+        // An instance stands at an error event by the event's id, so no step and no other event has it: the schema
+        // gives each id once, and the model library refuses the file. A step before the event or after it, another event.
+        String x = error("x", " errorCode=\"X\"");
+        for (String more : List.of(task("B", "b") + caught("B", "A", " errorRef=\"x\"") + flow("f3", "B", "End"),
+                caught("B", "A", " errorRef=\"x\"") + task("B", "b") + flow("f3", "B", "End"),
+                task("B", "b") + caught("E", "A", " errorRef=\"x\"") + caught("E", "B", " errorRef=\"x\"")
+                        + flow("f3", "E", "End") + flow("f4", "B", "End"))) {
+            refused(guarded(x, more), 1, "VAL_BPMN_PARSE_FAILED");
+        }
+    }
+
+    @Test
+    void anErrorEventWithNoPathOutWithMoreThanOneOrWithAPathInIsRefusedAmongThePathsNamingIt() {
+        String x = error("x", " errorCode=\"X\"");
+        String event = caught("E", "A", " errorRef=\"x\"");
+        String[][] cases = {
+                {guarded(x, event), "boundaryEvent E"},
+                {guarded(x, event + task("B", "b") + flow("f3", "E", "End") + flow("f4", "E", "B") + flow("f5", "B", "End")),
+                        "boundaryEvent E"},
+                {guarded(x, event + task("B", "b") + flow("f3", "E", "B") + flow("f4", "B", "E")), "boundaryEvent E"},
+                // Its path carries no condition.
+                {guarded(x, event + flow("f3", "E", "End", "${a}")), "f3"},
+        };
+        for (String[] c : cases) dialect(c[0], c[1]);
+        // The elements come before the paths: an error after the process, before an event with no path out.
+        dialect(guarded(x, event).replace("</bpmn:definitions>", error("bad", " errorCode=\"\"") + "</bpmn:definitions>"),
+                "error bad");
+        // And in the order of the file: the event before a task after it.
+        dialect(guarded(x, caught("E", "A", " errorRef=\"other\"") + task("B", "_b") + flow("f3", "E", "B")
+                + flow("f4", "B", "End")), "boundaryEvent E");
+    }
 
     private static Workflow read(String file) {
         WorkflowReader.Read read = WorkflowReader.read(file, 1);
@@ -603,5 +770,26 @@ class WorkflowReaderTest {
 
     private static String flow(String id, String from, String to) {
         return "<bpmn:sequenceFlow id=\"" + id + "\" sourceRef=\"" + from + "\" targetRef=\"" + to + "\"/>";
+    }
+
+    private static String error(String id, String attributes) {
+        return "<bpmn:error id=\"" + id + "\"" + attributes + "/>";
+    }
+
+    /** An error event {@code id} on the step {@code on}, its error event definition carrying {@code definition}. */
+    private static String caught(String id, String on, String definition) {
+        return "<bpmn:boundaryEvent id=\"" + id + "\" attachedToRef=\"" + on + "\"><bpmn:errorEventDefinition" + definition
+                + "/></bpmn:boundaryEvent>";
+    }
+
+    /** An error end event {@code id} that gives the error {@code error} of the file. */
+    private static String thrown(String id, String error) {
+        return "<bpmn:endEvent id=\"" + id + "\"><bpmn:errorEventDefinition errorRef=\"" + error + "\"/></bpmn:endEvent>";
+    }
+
+    /** A file with {@code errors} whose task {@code A} stands between the start and the end, and holds {@code more}. */
+    private static String guarded(String errors, String more) {
+        return file(errors + process("w", "<bpmn:startEvent id=\"Start\"/>" + task("A", "a") + "<bpmn:endEvent id=\"End\"/>"
+                + flow("f1", "Start", "A") + flow("f2", "A", "End") + more));
     }
 }

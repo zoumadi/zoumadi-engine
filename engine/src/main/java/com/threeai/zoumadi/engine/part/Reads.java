@@ -5,6 +5,7 @@ package com.threeai.zoumadi.engine.part;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,10 +39,24 @@ final class Reads {
         }
         Map<String, Found.Read> instances = new HashMap<>();
         for (String id : needs.instances()) instances.put(id, reader.last(part, instance(part, id)));
+        Set<String> asked = new HashSet<>(needs.versions());
+        if (needs.above() != null) {
+            // The instance above an error, and the version it is bound to when the engine has not read it: its record
+            // not found, or not in its form, reads no version.
+            Found.Read read = reader.last(part, instance(part, needs.above()));
+            instances.put(needs.above(), read);
+            Instance bound = read == null ? null : Instance.read(read.subject(), read.data());
+            if (bound != null && bound.version() > 0 && !versions.knows(bound.workflow(), bound.version())) {
+                String subject = Version.subject(bound.workflow(), bound.version());
+                Found.Read version = reader.last(1, subject);
+                if (version != null) versions.of(version.subject(), version.data());
+                asked.add(subject);
+            }
+        }
         List<Found.Below> below = needs.below() == null ? List.of() : below(part, needs.below(), reader);
         if (needs.instance() == null) {
             return new Found(null, null, latest, needs.files(), Set.copyOf(needs.latest()), instances,
-                    Set.copyOf(needs.versions()), needs.below(), below);
+                    asked, needs.below(), below);
         }
         Found.Read instance = reader.last(part, instance(part, needs.instance()));
         if (instance == null) return Found.NOTHING;
@@ -54,7 +69,7 @@ final class Reads {
             if (read != null) versions.of(read.subject(), read.data());
         }
         return new Found(instance, job == null ? null : reader.last(part, job), latest, needs.files(),
-                Set.copyOf(needs.latest()), instances, Set.copyOf(needs.versions()), needs.below(), below);
+                Set.copyOf(needs.latest()), instances, asked, needs.below(), below);
     }
 
     /**

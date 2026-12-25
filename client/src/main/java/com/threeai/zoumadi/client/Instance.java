@@ -29,11 +29,13 @@ public record Instance(String id, String workflow, int version, String step, Str
     /**
      * An incident: its code and reason, the step's job when the step has one, and what the worker
      * reported: a failure text, or a business error's code and detail. An incident of an expression names the
-     * gateway's path, or the service task's input or output, and the expression that gave no value; each is null when
-     * the incident names none.
+     * gateway's path, or the service task's input or output, and the expression that gave no value; an incident of an
+     * error whose search stopped at a calling instance that was not asked names that instance, {@code notAsked}. Each
+     * is null when the incident names none.
      */
     public record Incident(String code, String reason, String job, String failureText, String errorCode,
-                           String errorDetail, String path, String input, String output, String expression) {
+                           String errorDetail, String path, String input, String output, String expression,
+                           String notAsked) {
     }
 
     /** A fault. */
@@ -53,7 +55,7 @@ public record Instance(String id, String workflow, int version, String step, Str
                             Records.text(incident, "failureText"), Records.text(incident, "errorCode"),
                             Records.text(incident, "errorDetail"), Records.text(incident, "path"),
                             Records.text(incident, "input"), Records.text(incident, "output"),
-                            Records.text(incident, "expression")),
+                            Records.text(incident, "expression"), Records.text(incident, "notAsked")),
                     fault == null || fault.isNull() ? null
                             : new Fault(Records.text(fault, "code"), Records.text(fault, "reason")),
                     Records.text(i, "calledInstance"), Records.text(i, "callingInstance"));
