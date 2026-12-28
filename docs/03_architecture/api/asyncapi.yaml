@@ -3,7 +3,7 @@
 asyncapi: 3.0.0
 info:
   title: Zoumadi wire contract
-  version: 0.4.0
+  version: 0.5.0
   description: |
     Every command and entity on the broker, the channel it is on and its fields. The operations are the engine's:
     what it receives and what it sends.
@@ -157,6 +157,15 @@ channels:
       engine: {$ref: '#/components/parameters/engine'}
     messages:
       boundPassed: {$ref: '#/components/messages/BoundPassed'}
+  timePassed:
+    address: 'cmd.{part}.time-passed.{engine}'
+    title: Time passed
+    description: Written by the time keeper of an engine that claims the part.
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      engine: {$ref: '#/components/parameters/engine'}
+    messages:
+      timePassed: {$ref: '#/components/messages/TimePassed'}
   goOn:
     address: 'cmd.{part}.go-on.{engine}'
     title: Go on
@@ -197,6 +206,18 @@ channels:
       type: {$ref: '#/components/parameters/type'}
     messages:
       job: {$ref: '#/components/messages/Job'}
+  timeRecord:
+    address: 'rec.{part}.time.{instance}.{start}'
+    title: Time record
+    description: >-
+      One for each start of a step with a time that does not end in the decision that starts it, so that an ended one is
+      never written again.
+    parameters:
+      part: {$ref: '#/components/parameters/part'}
+      instance: {$ref: '#/components/parameters/instance'}
+      start: {$ref: '#/components/parameters/start'}
+    messages:
+      timeRecord: {$ref: '#/components/messages/TimeRecord'}
   outcome:
     address: 'rec.{part}.out.{sender}.{position}'
     title: Command outcome
@@ -301,6 +322,16 @@ operations:
     channel: {$ref: '#/channels/boundPassed'}
     summary: The part processor decides it.
     messages: [{$ref: '#/channels/boundPassed/messages/boundPassed'}]
+  sendTimePassed:
+    action: send
+    channel: {$ref: '#/channels/timePassed'}
+    summary: The time keeper writes it.
+    messages: [{$ref: '#/channels/timePassed/messages/timePassed'}]
+  receiveTimePassed:
+    action: receive
+    channel: {$ref: '#/channels/timePassed'}
+    summary: The part processor decides it.
+    messages: [{$ref: '#/channels/timePassed/messages/timePassed'}]
   sendGoOn:
     action: send
     channel: {$ref: '#/channels/goOn'}
@@ -323,6 +354,11 @@ operations:
     action: send
     channel: {$ref: '#/channels/job'}
     messages: [{$ref: '#/channels/job/messages/job'}]
+  sendTimeRecord:
+    action: send
+    channel: {$ref: '#/channels/timeRecord'}
+    summary: The part processor writes it, in the batch of the decision that starts or ends the step.
+    messages: [{$ref: '#/channels/timeRecord/messages/timeRecord'}]
   sendOutcome:
     action: send
     channel: {$ref: '#/channels/outcome'}
@@ -374,6 +410,10 @@ components:
       examples: ['3-17-1-17']
       x-data-contract: DC-021
       x-form: {$ref: '#/components/schemas/JobId'}
+    start:
+      description: The start of a step, by the position of the command whose decision started it.
+      examples: ['17']
+      x-form: {$ref: '#/components/schemas/Ordinal'}
     position:
       description: The command's position in its part's commands.
       examples: ['41']
@@ -559,13 +599,25 @@ components:
       examples:
         - name: work bound passed
           payload: {job: '3-17-1-17', revision: 48}
+    TimePassed:
+      name: timePassed
+      title: Time passed
+      summary: >-
+        The time of a step has come: the instance goes on along the timer event's path, if it is still at that start of
+        the step. At a call it ends the step and leaves the instance at the timer event, and a go on moves the instance.
+        At a restricted instance it is noted, and the lift decides by the note in the same way.
+      payload: {$ref: '#/components/schemas/TimePassed'}
+      examples:
+        - name: time passed
+          payload: {instance: '3-17-1', start: 17}
     GoOn:
       name: goOn
       title: Go on
       summary: >-
         Asks for what one decision does not do: a further call, a further calling instance moved on, the move of a
-        calling instance that stands at the error event that caught, or the called instances a cancel's batch
-        did not hold; changes nothing when a later decision has changed the instance it names. A cancel's go on also
+        calling instance that stands at the error event that caught or at the deadline that ended its call, or the called
+        instances the batch of a cancel or a deadline did not hold; changes nothing when a later decision has changed the
+        instance it names. A go on of the last kind also
         names the first instance below that was not ended, from which its decision ends the chain without reading
         the Terminated instance it names.
       headers: {$ref: '#/components/schemas/GoOnHeaders'}
@@ -579,6 +631,12 @@ components:
         - name: a cancel's go on
           headers: {Nats-Msg-Id: '3-998-1:2000'}
           payload: {instance: '3-998-1', revision: 2000, below: '3-999-1'}
+        - name: a deadline's go on, for the instance of the call
+          headers: {Nats-Msg-Id: '3-17-1:2100'}
+          payload: {instance: '3-17-1', revision: 2100}
+        - name: a deadline's go on, for the rest of a long chain
+          headers: {Nats-Msg-Id: '3-998-1:2100'}
+          payload: {instance: '3-998-1', revision: 2100, below: '3-999-1'}
     Head:
       name: head
       title: Part head
@@ -694,6 +752,57 @@ components:
             data:
               orderId: {type: String, value: ORD-1}
               refusal: {type: String, value: SHIPPING_REFUSED}
+        - name: at a timer event
+          payload:
+            kind: instance
+            id: '3-17-1'
+            workflow: orders.reminder
+            version: 1
+            step: Pause
+            state: ACTIVE
+            revision: 23
+            data:
+              orderId: {type: String, value: ORD-1}
+            time: {event: Pause, due: '2027-03-01T12:00:00Z', start: 23}
+        - name: at the deadline that ended its call
+          payload:
+            kind: instance
+            id: '3-17-1'
+            workflow: orders.approval
+            version: 3
+            step: ApprovalLate
+            state: ACTIVE
+            revision: 2100
+            data:
+              orderId: {type: String, value: ORD-1}
+        - name: restricted, its deadline come
+          payload:
+            kind: instance
+            id: '3-17-1'
+            workflow: orders.reminder
+            version: 1
+            step: Remind
+            state: RESTRICTED
+            revision: 44
+            data:
+              orderId: {type: String, value: ORD-1}
+            time: {event: RemindLate, due: '2027-03-01T14:00:00.123456789Z', start: 31, come: true}
+        - name: at a time that is not usable
+          payload:
+            kind: instance
+            id: '3-17-1'
+            workflow: orders.reminder
+            version: 1
+            step: Pause
+            state: ACTIVE
+            revision: 23
+            data:
+              orderId: {type: String, value: ORD-1}
+            incident:
+              code: BUS_TIMER_NO_VALUE
+              reason: The timer event Pause gave no usable time; its expression gave a whole number
+              timer: Pause
+              expression: '${dueDate}'
     Job:
       name: job
       title: Job
@@ -814,6 +923,16 @@ components:
             revision: 17
             data:
               orderId: {type: String, value: ORD-1}
+    TimeRecord:
+      name: timeRecord
+      title: Time record
+      summary: One start of a step with a time, when it is due, and whether it runs or has ended.
+      payload: {$ref: '#/components/schemas/TimeRecord'}
+      examples:
+        - name: running
+          payload: {kind: time, instance: '3-17-1', start: 17, event: CreditLate, due: '2027-03-01T12:00:00Z', state: RUNNING}
+        - name: ended
+          payload: {kind: time, instance: '3-17-1', start: 17, event: CreditLate, due: '2027-03-01T12:00:00Z', state: ENDED}
     Version:
       name: version
       title: Workflow version
@@ -876,6 +995,28 @@ components:
                   - {event: ShippingRefused, code: SHIPPING_REFUSED, to: Lost, codeItem: refusal, detailItem: refusalText}
               - {step: End, what: END}
               - {step: Lost, what: END, error: {code: ORDER_LOST}}
+        - name: a timer event and a task's deadline
+          payload:
+            kind: version
+            workflow: orders.reminder
+            version: 1
+            load: 15
+            bpmn: '<?xml version="1.0" encoding="UTF-8"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:camunda="http://camunda.org/schema/1.0/bpmn" id="d" targetNamespace="urn:example"><bpmn:process id="orders.reminder" isExecutable="true"><bpmn:startEvent id="Start"/><bpmn:intermediateCatchEvent id="Pause"><bpmn:timerEventDefinition><bpmn:timeDate>${dueDate}</bpmn:timeDate></bpmn:timerEventDefinition></bpmn:intermediateCatchEvent><bpmn:serviceTask id="Remind" camunda:type="external" camunda:topic="send.reminder"/><bpmn:boundaryEvent id="RemindLate" attachedToRef="Remind"><bpmn:timerEventDefinition><bpmn:timeDuration>PT2H</bpmn:timeDuration></bpmn:timerEventDefinition></bpmn:boundaryEvent><bpmn:endEvent id="End"/><bpmn:endEvent id="Late"/><bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="Pause"/><bpmn:sequenceFlow id="f2" sourceRef="Pause" targetRef="Remind"/><bpmn:sequenceFlow id="f3" sourceRef="Remind" targetRef="End"/><bpmn:sequenceFlow id="f4" sourceRef="RemindLate" targetRef="Late"/></bpmn:process></bpmn:definitions>'
+            steps:
+              - step: Pause
+                what: TIMER
+                time: {date: '${dueDate}'}
+                next: Remind
+              - step: Remind
+                what: TASK
+                type: send.reminder
+                tries: 3
+                wait: PT10S
+                next: End
+                deadlines:
+                  - {event: RemindLate, time: {duration: PT2H}, to: Late}
+              - {step: End, what: END}
+              - {step: Late, what: END}
     Outcome:
       name: outcome
       title: Command outcome
@@ -1108,6 +1249,17 @@ components:
         revision:
           $ref: '#/components/schemas/Position'
           description: The job's revision when the time keeper read it, the last decision it saw for the job.
+    TimePassed:
+      type: object
+      description: The time of one start of a step has come.
+      required: [instance, start]
+      properties:
+        instance:
+          $ref: '#/components/schemas/InstanceId'
+          description: The instance whose step has the time.
+        start:
+          $ref: '#/components/schemas/Position'
+          description: The start of the step, as the time record names it.
     GoOn:
       type: object
       description: What one decision does not do, asked for by the part processor of the instance's part.
@@ -1116,25 +1268,26 @@ components:
         instance:
           $ref: '#/components/schemas/InstanceId'
           description: >-
-            The instance the decision left where the go on takes it up; for a cancel's go on, the last instance it
-            ended.
+            The instance the decision left where the go on takes it up; for one that ends the rest of a chain of calls,
+            the last instance the decision ended.
         revision:
           $ref: '#/components/schemas/Position'
           description: The decision that gave the go on, the last that changed the instance.
         below:
           $ref: '#/components/schemas/InstanceId'
           description: >-
-            For a cancel's go on only: the first instance below the one it names that was not ended, from which the
-            go on ends the chain.
+            Only for one that ends the rest of a chain of calls, after a cancel or a deadline of a call: the first
+            instance below the one it names that was not ended, from which the go on ends the chain.
 
     # ---- entities ---------------------------------------------------------------------------------------------------
     Instance:
       type: object
       description: >-
         An instance Faulted because its record could not be read carries its identity, its workflow and empty data, and
-        no version or step; every other instance carries both.
+        no version or step, also once it is Terminated, as does one Terminated because its record could not be read;
+        every other instance carries both.
       required: [kind, id, workflow, state, revision, data]
-      if: {properties: {state: {not: {const: FAULTED}}}}
+      if: {properties: {state: {not: {enum: [FAULTED, TERMINATED]}}}}
       then: {required: [version, step]}
       properties:
         kind: {const: instance}
@@ -1152,8 +1305,9 @@ components:
         step:
           $ref: '#/components/schemas/StepId'
           description: >-
-            Where the instance stands in its workflow: a step's `id`, or an error event's `id` from the catch of an
-            error on its call step until the instance moves on along the event's path.
+            Where the instance stands in its workflow: a step's `id`, or the `id` of the error event that caught an error
+            on its call step, or of the deadline that ended its call step, until the instance moves on along the
+            event's path.
           x-data-contract: DC-022
         state:
           type: string
@@ -1168,6 +1322,12 @@ components:
         correlationKey:
           $ref: '#/components/schemas/CorrelationKey'
           x-data-contract: DC-004
+        time:
+          $ref: '#/components/schemas/InstanceTime'
+          description: >-
+            The time the instance's step waits for or must end by, while it runs or once it has come during a
+            restriction: of a step's deadlines, the earliest.
+          x-data-contract: DC-040
         incident:
           $ref: '#/components/schemas/Incident'
           description: >-
@@ -1257,6 +1417,47 @@ components:
           $ref: '#/components/schemas/CaughtError'
           description: The business error an error event caught, as its worker reported it.
           x-data-contract: [DC-013, DC-014]
+    InstanceTime:
+      type: object
+      required: [event, due, start]
+      properties:
+        event:
+          $ref: '#/components/schemas/StepId'
+          description: The timer event's `id`.
+        due: {$ref: '#/components/schemas/Moment'}
+        start:
+          $ref: '#/components/schemas/Position'
+          description: >-
+            The start of the step, by the command whose decision started it. It stays the same until the step ends,
+            while the instance's revision changes.
+        come:
+          const: true
+          description: The time has come while the instance is restricted; the lift decides by it as the time would have been decided.
+    TimeRecord:
+      type: object
+      description: >-
+        One start of a step with a time. It is written once as running and once as ended, when the step has ended or its
+        instance is terminated, and never after that. That of an instance whose own record could not be read stays as
+        running, and is finished once that instance is terminated.
+      required: [kind, instance, start, event, due, state]
+      properties:
+        kind: {const: time}
+        instance:
+          $ref: '#/components/schemas/InstanceId'
+          x-data-contract: DC-020
+        start:
+          $ref: '#/components/schemas/Position'
+          description: The start of the step, by the command whose decision started it.
+        event:
+          $ref: '#/components/schemas/StepId'
+          description: The timer event's `id`.
+          x-data-contract: DC-040
+        due:
+          $ref: '#/components/schemas/Moment'
+          x-data-contract: DC-040
+        state:
+          type: string
+          enum: [RUNNING, ENDED]
     CaughtError:
       type: object
       required: [errorCode]
@@ -1302,9 +1503,9 @@ components:
       description: >-
         A step of a workflow version, as the workflow reader read it from the file: a service task with its job type,
         tries, wait and parameters; a call with the workflow and the version it starts and the data it copies in and
-        out; an exclusive gateway with its paths; or an end event, with its error when it is an error end event. A
-        task and a call name the step they lead to, and the error events on them; a gateway its paths; an end event
-        none.
+        out; an exclusive gateway with its paths; a timer event in a path, with its time; or an end event, with its error
+        when it is an error end event. A task, a call and a timer event name the step they lead to, a task and a call
+        also the error events and the deadlines on them; a gateway its paths; an end event none.
       required: [step, what]
       allOf:
         - if: {properties: {what: {const: TASK}}}
@@ -1313,16 +1514,18 @@ components:
           then: {required: [workflow, binding, next]}
         - if: {properties: {what: {const: GATEWAY}}}
           then: {required: [paths]}
+        - if: {properties: {what: {const: TIMER}}}
+          then: {required: [time, next]}
         - if: {properties: {binding: {enum: [NUMBER, LOAD]}}, required: [binding]}
           then: {required: [version]}
       properties:
         step: {$ref: '#/components/schemas/StepId'}
         what:
           type: string
-          enum: [TASK, CALL, GATEWAY, END]
+          enum: [TASK, CALL, GATEWAY, TIMER, END]
         next:
           $ref: '#/components/schemas/StepId'
-          description: The step a task or a call leads to.
+          description: The step a task, a call or a timer event leads to.
         paths:
           type: array
           minItems: 1
@@ -1395,6 +1598,16 @@ components:
             The error events on a task or a call, in the order of the file. At most one catches a given code, and at
             most one catches every code.
           items: {$ref: '#/components/schemas/Catch'}
+        time:
+          $ref: '#/components/schemas/TimerTime'
+          description: The time a timer event in a path waits for.
+        deadlines:
+          type: array
+          minItems: 1
+          description: >-
+            The interrupting timer events on a task or a call, in the order of the file. The earliest counts, and of
+            equal times the first.
+          items: {$ref: '#/components/schemas/Deadline'}
         error:
           $ref: '#/components/schemas/EndError'
           description: The error an error end event gives; an end event without it ends its instance Complete.
@@ -1422,6 +1635,34 @@ components:
           $ref: '#/components/schemas/DataItemName'
           description: The event's `camunda:errorMessageVariable`; without it the detail is not written.
           x-data-contract: DC-005
+    Deadline:
+      type: object
+      description: >-
+        An interrupting timer event on a service task or a call: its `id`, its time, and the step its path leads to.
+      required: [event, time, to]
+      properties:
+        event: {$ref: '#/components/schemas/StepId'}
+        time: {$ref: '#/components/schemas/TimerTime'}
+        to: {$ref: '#/components/schemas/StepId'}
+    TimerTime:
+      type: object
+      description: >-
+        A timer event's time as the workflow wrote it, the space around it left out: a duration or a date, a constant or
+        one whole `${...}`. The workflow reader checked its form at load.
+      minProperties: 1
+      maxProperties: 1
+      additionalProperties: false
+      properties:
+        duration:
+          type: string
+          minLength: 1
+          description: An ISO 8601 duration, years, months and weeks among it, or an expression that gives one.
+          x-data-contract: DC-039
+        date:
+          type: string
+          minLength: 1
+          description: An ISO 8601 date and time with its time zone, or an expression that gives one or a `Date` item.
+          x-data-contract: DC-039
     EndError:
       type: object
       description: The error of an error end event, as the file's error gives it.
@@ -1612,8 +1853,8 @@ components:
       description: >-
         Why a step cannot move on by itself, with the worker's report when there is one: its failure text, or its
         error code and detail. At an error end event it carries the code of the event's error. When an error's
-        search stopped at a calling instance that was not asked, it names that instance. An incident of an expression names the path, the input or the output and the
-        expression; its reason gives the kinds of values the expression met, never a value.
+        search stopped at a calling instance that was not asked, it names that instance. An incident of an expression names the
+        path, the input, the output or the timer event and the expression; its reason gives the kinds of values the expression met, never a value.
       required: [code, reason]
       properties:
         code: {$ref: '#/components/schemas/Code'}
@@ -1630,9 +1871,14 @@ components:
         output:
           $ref: '#/components/schemas/DataItemName'
           description: At a service task, the output parameter that gave no value when its done was decided.
+        timer:
+          $ref: '#/components/schemas/StepId'
+          description: >-
+            The `id` of the timer event that gave no usable time, the first in the file when more than one gave none; an
+            incident of a time after the year 9999 a constant leads to carries no expression.
         expression:
           $ref: '#/components/schemas/Expression'
-          description: The condition or parameter that gave no value, as the workflow wrote it.
+          description: The condition, parameter or timer event's time that gave no value, as the workflow wrote it.
         job:
           $ref: '#/components/schemas/JobId'
           description: On an instance, the job of its step, when the step has one.
@@ -1642,8 +1888,9 @@ components:
         notAsked:
           $ref: '#/components/schemas/InstanceId'
           description: >-
-            The calling instance at which an error's search stopped, not asked because it is Restricted, Faulted,
-            more than 64 calls above the instance the error arose in, or ended already by a cancel.
+            The calling instance at which an error's search stopped, not asked because it is Restricted or
+            Faulted, is more than 64 calls above the instance the error arose in, or has ended, has left the call by a
+            deadline or is not there, as while a cancel or a deadline ends a chain of calls.
     Fault:
       type: object
       required: [code, reason]
@@ -1725,6 +1972,12 @@ components:
       description: An ISO 8601 duration of days, hours, minutes and seconds, such as `PT10S`; at least zero, at most
         nine digits after the seconds' point, and under 2^63 seconds in all.
       pattern: '^P(?!$)([0-9]+D)?(T(?=[0-9])([0-9]+H)?([0-9]+M)?([0-9]+(\.[0-9]+)?S)?)?$'
+    Moment:
+      type: string
+      description: >-
+        A moment in UTC, `2027-03-01T12:00:00Z`, with at most nine digits after the seconds' point, and no later than the
+        year 9999. A year before the year 0 has a minus sign and at least four digits.
+      pattern: '^(-[0-9]{4,10}|[0-9]{4})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$'
     Code:
       type: string
       description: A refusal or failure code, its class (`VAL`, `BUS`, `RES`, `SYS` or `AUTH`) then its name.

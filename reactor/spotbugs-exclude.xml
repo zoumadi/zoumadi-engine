@@ -10,11 +10,15 @@
          to match and a match takes time linear in its input. Measured on 6 Nov 2026 with Java 21: each fails a
          near-match of 262,144 characters, the command limit's default, within 21 ms. Two expressions hold no joined
          segment: a data name's is one class repeated to the text's end, and a date's repeats each class a fixed
-         number of times. Measured on 20 Dec 2026 with Java 21: each fails such a near-match within 7 ms. -->
+         number of times. Measured on 20 Dec 2026 with Java 21: each fails such a near-match within 7 ms. A timer's
+         duration and its date repeat nothing without a bound: each digit class at most nine times and each group at
+         most once, so a match reads a bounded number of characters whatever the text's length. Measured on
+         28 Dec 2026 with Java 25: at most 342 characters read, of near-matches of up to 262,226. -->
     <Match>
         <Bug pattern="REDOS"/>
         <Or>
             <Class name="com.threeai.zoumadi.client.StartCommand"/>
+            <Class name="com.threeai.zoumadi.engine.expression.TimerTime"/>
             <Class name="com.threeai.zoumadi.engine.part.Forms"/>
             <Class name="com.threeai.zoumadi.engine.start.Release"/>
             <Class name="com.threeai.zoumadi.engine.start.Settings"/>

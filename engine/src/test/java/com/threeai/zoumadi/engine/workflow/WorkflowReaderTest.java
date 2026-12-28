@@ -3,6 +3,8 @@
 
 package com.threeai.zoumadi.engine.workflow;
 
+import com.threeai.zoumadi.engine.expression.TimerTime;
+import com.threeai.zoumadi.engine.expression.TimerTime.Place;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -25,6 +27,8 @@ class WorkflowReaderTest {
 
     private static final String BPMN = "http://www.omg.org/spec/BPMN/20100524/MODEL";
     private static final String TEN_SECONDS = "PT10S";
+    private static final String FORMAL = "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "
+            + "xsi:type=\"bpmn:tFormalExpression\"";
 
     @Test
     void theRunListIsReadIntoItsFormTheFirstStepThenTheOthersInTheOrderOfTheFile() {
@@ -659,6 +663,19 @@ class WorkflowReaderTest {
     }
 
     @Test
+    void aStepThatReachesAnEndEventOnlyByTheEventOnItIsReadAndOneThatReachesNoneIsRefused() {
+        // Asked again after each pause, until the event on the step leads out.
+        String x = error("x", " errorCode=\"X\"");
+        String pause = timer("Pause", duration("PT5M")) + flow("f3", "A", "Pause") + flow("f4", "Pause", "A");
+        for (String event : List.of(deadline("L", "A", duration("PT1H")), caught("L", "A", " errorRef=\"x\""))) {
+            String file = guarded(x, pause + event + flow("f5", "L", "End")).replace(flow("f2", "A", "End"), "");
+            assertEquals(List.of("A", "End", "Pause"), read(file).steps().stream().map(Step::id).toList());
+            // The event's path leads back into the loop: no step of it reaches the end event.
+            dialect(file.replace(flow("f5", "L", "End"), flow("f5", "L", "Pause")), "serviceTask A");
+        }
+    }
+
+    @Test
     void anErrorEventWithNoPathOutWithMoreThanOneOrWithAPathInIsRefusedAmongThePathsNamingIt() {
         String x = error("x", " errorCode=\"X\"");
         String event = caught("E", "A", " errorRef=\"x\"");
@@ -677,6 +694,211 @@ class WorkflowReaderTest {
         // And in the order of the file: the event before a task after it.
         dialect(guarded(x, caught("E", "A", " errorRef=\"other\"") + task("B", "_b") + flow("f3", "E", "B")
                 + flow("f4", "B", "End")), "boundaryEvent E");
+    }
+
+    @Test
+    void timerEventsAndDeadlinesAreReadIntoTheFormInTheOrderOfTheFile() {
+        // The deadlines stand before their steps, beside error events; what is read with no effect: names,
+        // documentation, references to paths, the ids of a definition and of a time.
+        String file = file(process("orders", deadline("Late", "Check", duration(" PT1H\n"))
+                + caught("Any", "Check", "")
+                + "<bpmn:boundaryEvent id=\"Later\" name=\"Too late\" attachedToRef=\"Check\" cancelActivity=\"true\" "
+                + "camunda:asyncBefore=\"true\"><bpmn:documentation>The day is over</bpmn:documentation>"
+                + "<bpmn:outgoing>f6</bpmn:outgoing><bpmn:timerEventDefinition id=\"Definition\">"
+                + "<bpmn:timeDate id=\"Time\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "
+                + "xsi:type=\"bpmn:tFormalExpression\">${ dueDate }</bpmn:timeDate></bpmn:timerEventDefinition>"
+                + "</bpmn:boundaryEvent>"
+                + "<bpmn:startEvent id=\"Start\"/>" + task("Check", "check")
+                + "<bpmn:intermediateCatchEvent id=\"Pause\" name=\"Pause\" camunda:asyncAfter=\"true\">"
+                + "<bpmn:incoming>f2</bpmn:incoming><bpmn:outgoing>f3</bpmn:outgoing><bpmn:timerEventDefinition>"
+                + "<bpmn:timeDate>2027-03-01T12:00+02</bpmn:timeDate></bpmn:timerEventDefinition>"
+                + "</bpmn:intermediateCatchEvent>"
+                + "<bpmn:callActivity id=\"Pay\" calledElement=\"billing\"/>" + deadline("PayLate", "Pay", duration("${wait}"))
+                + "<bpmn:endEvent id=\"End\"/>"
+                + flow("f1", "Start", "Check") + flow("f2", "Check", "Pause") + flow("f3", "Pause", "Pay")
+                + flow("f4", "Pay", "End") + flow("f5", "Late", "Pay") + flow("f6", "Later", "Check")
+                + flow("f7", "PayLate", "End") + flow("f8", "Any", "Pause")));
+        assertEquals(List.of(
+                Step.task("Check", "check", 3, Duration.ofSeconds(10)).to("Pause")
+                        .catching(List.of(new Step.Catch("Any", null, "Pause", null, null)))
+                        .until(List.of(new Step.Deadline("Late", time(Place.DURATION, "PT1H"), "Pay"),
+                                new Step.Deadline("Later", time(Place.DATE, "${ dueDate }"), "Check"))),
+                Step.timer("Pause", time(Place.DATE, "2027-03-01T12:00+02")).to("Pay"),
+                Step.call("Pay", "billing", Step.Binding.LATEST, null).to("End")
+                        .until(List.of(new Step.Deadline("PayLate", time(Place.DURATION, "${wait}"), "End"))),
+                Step.end("End")), read(file).steps());
+        // A workflow of a timer event alone, and a step two paths lead to.
+        assertEquals(List.of(Step.timer("T", time(Place.DURATION, "PT0S")).to("End"), Step.end("End")),
+                read(workflow("w", timer("T", duration("PT0S")))).steps());
+        read(guarded("", timer("T", duration("PT1S")) + deadline("L", "A", duration("PT1S")) + task("B", "b")
+                + deadline("M", "B", duration("PT1S")) + flow("f3", "L", "T") + flow("f4", "M", "T") + flow("f5", "T", "B")
+                + flow("f6", "B", "End")));
+    }
+
+    @Test
+    void aTimerEventTheProductDoesNotRunIsRefusedAtItsElementNamingIt() {
+        String path = flow("f3", "L", "End");
+        String hour = duration("PT1H");
+        String[][] cases = {
+                // One that starts the workflow, and one that ends it.
+                {workflow("w").replace("<bpmn:startEvent id=\"Start\"/>", "<bpmn:startEvent id=\"Start\">"
+                        + "<bpmn:timerEventDefinition>" + hour + "</bpmn:timerEventDefinition></bpmn:startEvent>"),
+                        "startEvent Start"},
+                // One on the boundary of anything but a service task or a call.
+                {file(process("w", "<bpmn:startEvent id=\"Start\"/>" + gateway("G", "") + deadline("L", "G", hour)
+                        + "<bpmn:endEvent id=\"End\"/>" + flow("f1", "Start", "G") + flow("f2", "G", "End") + path)),
+                        "boundaryEvent L"},
+                {guarded("", timer("T", hour) + deadline("L", "T", hour) + path), "boundaryEvent L"},
+                {guarded("", deadline("L", "Nothing", hour) + path), "boundaryEvent L"},
+                // One that does not interrupt its step.
+                {guarded("", deadline("L", "A", hour).replace("attachedToRef", "cancelActivity=\"false\" attachedToRef")
+                        + path), "boundaryEvent L"},
+                // One that gives no time, and a repeating one.
+                {guarded("", deadline("L", "A", "") + path), "boundaryEvent L"},
+                {guarded("", deadline("L", "A", "<bpmn:timeCycle>R3/PT10M</bpmn:timeCycle>") + path), "boundaryEvent L"},
+                {guarded("", timer("L", "") + path), "intermediateCatchEvent L"},
+                {guarded("", timer("L", "<bpmn:timeCycle>0 0 * * * ?</bpmn:timeCycle>") + path), "intermediateCatchEvent L"},
+                // Beside another trigger, with two, with none, and with another one.
+                {guarded("", deadline("L", "A", hour).replace("</bpmn:boundaryEvent>",
+                        "<bpmn:errorEventDefinition/></bpmn:boundaryEvent>") + path), "boundaryEvent L"},
+                {guarded("", deadline("L", "A", hour).replace("</bpmn:boundaryEvent>", "<bpmn:timerEventDefinition>" + hour
+                        + "</bpmn:timerEventDefinition></bpmn:boundaryEvent>") + path), "boundaryEvent L"},
+                {guarded("", "<bpmn:intermediateCatchEvent id=\"L\"/>" + path), "intermediateCatchEvent L"},
+                {guarded("", "<bpmn:intermediateCatchEvent id=\"L\"><bpmn:conditionalEventDefinition><bpmn:condition>${a}"
+                        + "</bpmn:condition></bpmn:conditionalEventDefinition></bpmn:intermediateCatchEvent>" + path),
+                        "intermediateCatchEvent L"},
+                // With no id.
+                {guarded("", timer("L", hour).replace(" id=\"L\"", "")), "intermediateCatchEvent"},
+                {guarded("", deadline("L", "A", hour).replace(" id=\"L\"", "")), "boundaryEvent"},
+                // An attribute or an element outside what the product runs.
+                {guarded("", timer("L", hour).replace("Definition>" + hour, "Definition camunda:x=\"1\">" + hour) + path),
+                        "intermediateCatchEvent L"},
+                {guarded("", timer("L", hour).replace("<bpmn:timeDuration>", "<bpmn:timeDuration " + FORMAL
+                        + " evaluatesToTypeRef=\"x\">") + path), "intermediateCatchEvent L"},
+                {guarded("", timer("L", duration("PT1H<bpmn:documentation>a</bpmn:documentation>")) + path),
+                        "intermediateCatchEvent L"},
+                // A time of another type than a formal expression.
+                {guarded("", timer("L", hour.replace("<bpmn:timeDuration>", "<bpmn:timeDuration "
+                        + "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"bpmn:tExpression\">")) + path),
+                        "intermediateCatchEvent L"},
+        };
+        for (String[] c : cases) dialect(c[0], c[1]);
+        // One that gives two times is not BPMN the library reads.
+        for (String times : List.of(hour + date("2027-03-01T12:00Z"), hour + hour)) {
+            refused(guarded("", timer("L", times) + path), 1, "VAL_BPMN_PARSE_FAILED");
+            refused(guarded("", deadline("L", "A", times) + path), 1, "VAL_BPMN_PARSE_FAILED");
+        }
+        // A constant that is not in the form of its place; the reason does not repeat it.
+        for (String time : List.of(duration("P1.5D"), duration("10m"), duration(""), duration(" "), duration("R3/PT10M"),
+                duration("2027-03-01T12:00:00Z"), date("2027-03-01T12:00:00"), date("PT1H"), date(""),
+                date("2027-02-30T12:00:00Z"), date("2027-03-01T12:00:00Z[Europe/Berlin]"))) {
+            for (String event : List.of(deadline("L", "A", time), timer("L", time))) {
+                WorkflowReader.Refused refused = refused(guarded("", event + path), 1, "VAL_BPMN_DIALECT_VIOLATION");
+                assertTrue(refused.reason().contains("Event L ") && refused.reason().contains(";"), refused.reason());
+                assertTrue(!refused.reason().contains("Berlin") && !refused.reason().contains("02-30")
+                        && !refused.reason().contains("10m"), refused.reason());
+            }
+        }
+        // What an element breaks of the dialect comes before what its expression does.
+        dialect(guarded("", deadline("L", "End", duration("${a.b}")) + path), "boundaryEvent L");
+        dialect(guarded("", deadline("L", "A", duration("${a.b}")).replace("attachedToRef",
+                "cancelActivity=\"false\" attachedToRef") + path), "boundaryEvent L");
+    }
+
+    @Test
+    void aTimersExpressionOutsideTheLanguageIsRefusedNamingTheEventAndNeverItself() {
+        String path = flow("f3", "L", "End");
+        for (String text : List.of("${secret.part}", "#{secret}", "P${secret}D", "${secret}${b}", "${secret()}",
+                "${secret + 1}", "${secret", "${" + "!".repeat(65) + "secret}")) {
+            for (String time : List.of(duration(text), date(text))) {
+                for (String event : List.of(deadline("L", "A", time), timer("L", time))) {
+                    WorkflowReader.Refused refused = refused(guarded("", event + path), 1, "VAL_EXPRESSION_UNSUPPORTED");
+                    assertTrue(refused.reason().contains("Event L ") && refused.reason().contains(";"), refused.reason());
+                    assertTrue(!refused.reason().contains("secret"), refused.reason());
+                }
+            }
+        }
+        for (String attribute : List.of("language=\"groovy\"", "camunda:resource=\"deployment://a.groovy\"")) {
+            for (String text : List.of("${x}", "PT1H", "now")) {
+                String time = duration(text).replace("<bpmn:timeDuration>", "<bpmn:timeDuration " + FORMAL + " " + attribute
+                        + ">");
+                assertTrue(refused(guarded("", timer("L", time) + path), 1, "VAL_EXPRESSION_UNSUPPORTED").reason()
+                        .contains("intermediateCatchEvent L"));
+            }
+        }
+    }
+
+    @Test
+    void aTimerEventsPathsAreAStepsAndADeadlinesAnErrorEvents() {
+        String hour = duration("PT1H");
+        String late = deadline("L", "A", hour);
+        String[][] cases = {
+                // No path out, more than one, and a condition on it.
+                {guarded("", timer("T", hour) + late + flow("f3", "L", "T")), "intermediateCatchEvent T"},
+                {guarded("", timer("T", hour) + late + task("B", "b") + flow("f3", "L", "T") + flow("f4", "T", "End")
+                        + flow("f5", "T", "B") + flow("f6", "B", "End")), "f5"},
+                {guarded("", timer("T", hour) + late + flow("f3", "L", "T") + flow("f4", "T", "End", "${a}")), "f4"},
+                {guarded("", late), "boundaryEvent L"},
+                {guarded("", late + task("B", "b") + flow("f3", "L", "End") + flow("f4", "L", "B") + flow("f5", "B", "End")),
+                        "boundaryEvent L"},
+                {guarded("", late + flow("f3", "L", "End", "${a}")), "f3"},
+                // A deadline with a path in, and one that leads to the start.
+                {guarded("", late + task("B", "b") + flow("f3", "L", "B") + flow("f4", "B", "L")), "boundaryEvent L"},
+                {guarded("", late + flow("f3", "L", "Start")), "f3"},
+                // A timer event on no path from the start.
+                {guarded("", timer("T", hour) + flow("f3", "T", "End")), "intermediateCatchEvent T"},
+        };
+        for (String[] c : cases) dialect(c[0], c[1]);
+        // The step a deadline alone leads to is on a path from the start event; its own step keeps its one path out.
+        String file = guarded("", late + task("B", "b") + flow("f3", "L", "B") + flow("f4", "B", "End"));
+        assertEquals("B", read(file).steps().get(0).deadlines().get(0).to());
+        dialect(file.replace(flow("f2", "A", "End"), ""), "serviceTask A");
+        // A deadline may lead back to its own step.
+        assertEquals("A", read(guarded("", late + flow("f3", "L", "A"))).steps().get(0).deadlines().get(0).to());
+        // The elements come before the paths: a constant out of its form after an event with no path out.
+        dialect(guarded("", late + timer("T", duration("soon"))), "intermediateCatchEvent T");
+    }
+
+    @Test
+    void aLoopOfGatewaysAndTimerEventsOnlyIsRefusedLastNamingTheFirstOfThemInTheFile() {
+        String loop = "<bpmn:startEvent id=\"Start\"/>" + timer("Pause", duration("PT1H")) + gateway("Again", " default=\"f3\"")
+                + "<bpmn:endEvent id=\"End\"/>" + flow("f1", "Start", "Again") + flow("f3", "Again", "End");
+        String round = flow("f2", "Again", "Pause", "${x}") + flow("f4", "Pause", "Again");
+        dialect(file(process("w", loop + round)), "intermediateCatchEvent Pause");
+        // It is found after every other check of the paths.
+        dialect(file(process("w", loop + round + task("Off", "off") + flow("f5", "Off", "End"))), "serviceTask Off");
+        // A loop with a task in it is a workflow's own, and is read.
+        read(file(process("w", loop + task("A", "a") + flow("f2", "Again", "Pause", "${x}") + flow("f4", "Pause", "A")
+                + flow("f5", "A", "Again"))));
+        // A deadline's path is not one of such a loop: its step is in it.
+        read(file(process("w", loop + task("A", "a") + deadline("L", "A", duration("PT1H"))
+                + flow("f2", "Again", "Pause", "${x}") + flow("f4", "Pause", "A") + flow("f5", "A", "End")
+                + flow("f6", "L", "Again"))));
+    }
+
+    @Test
+    void aFileOfManyTimerEventsIsReadInTimeWithItsSize() {
+        // As with error events: on one task, one on each of as many tasks in a row, and as many in one path.
+        int count = 80_000;
+        String hour = duration("PT1H");
+        StringBuilder one = new StringBuilder("<bpmn:startEvent id=\"Start\"/>" + task("T", "t") + "<bpmn:endEvent id=\"End\"/>"
+                + flow("in", "Start", "T") + flow("out", "T", "End"));
+        StringBuilder row = new StringBuilder("<bpmn:startEvent id=\"Start\"/><bpmn:endEvent id=\"End\"/>"
+                + flow("in", "Start", "T0"));
+        StringBuilder path = new StringBuilder(row);
+        for (int k = 0; k < count; k++) {
+            String next = flow("f" + k, "T" + k, k + 1 < count ? "T" + (k + 1) : "End");
+            one.append(deadline("B" + k, "T", hour)).append(flow("b" + k, "B" + k, "End"));
+            row.append(task("T" + k, "t")).append(deadline("B" + k, "T" + k, hour)).append(flow("b" + k, "B" + k, "End"))
+                    .append(next);
+            path.append(timer("T" + k, hour)).append(next);
+        }
+        assertEquals(count, org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(20),
+                () -> read(file(process("w", one.toString())))).steps().get(0).deadlines().size());
+        for (StringBuilder many : List.of(row, path)) {
+            assertEquals(count + 1, org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(20),
+                    () -> read(file(process("w", many.toString())))).steps().size());
+        }
     }
 
     private static Workflow read(String file) {
@@ -780,6 +1002,30 @@ class WorkflowReaderTest {
     private static String caught(String id, String on, String definition) {
         return "<bpmn:boundaryEvent id=\"" + id + "\" attachedToRef=\"" + on + "\"><bpmn:errorEventDefinition" + definition
                 + "/></bpmn:boundaryEvent>";
+    }
+
+    /** A timer event {@code id} in a path, its definition holding {@code time}. */
+    private static String timer(String id, String time) {
+        return "<bpmn:intermediateCatchEvent id=\"" + id + "\"><bpmn:timerEventDefinition>" + time
+                + "</bpmn:timerEventDefinition></bpmn:intermediateCatchEvent>";
+    }
+
+    /** A deadline {@code id} on the step {@code on}, its definition holding {@code time}. */
+    private static String deadline(String id, String on, String time) {
+        return "<bpmn:boundaryEvent id=\"" + id + "\" attachedToRef=\"" + on + "\"><bpmn:timerEventDefinition>" + time
+                + "</bpmn:timerEventDefinition></bpmn:boundaryEvent>";
+    }
+
+    private static String duration(String text) {
+        return "<bpmn:timeDuration>" + text + "</bpmn:timeDuration>";
+    }
+
+    private static String date(String text) {
+        return "<bpmn:timeDate>" + text + "</bpmn:timeDate>";
+    }
+
+    private static TimerTime time(Place place, String text) {
+        return assertInstanceOf(TimerTime.Accepted.class, TimerTime.read(place, text), text).time();
     }
 
     /** An error end event {@code id} that gives the error {@code error} of the file. */

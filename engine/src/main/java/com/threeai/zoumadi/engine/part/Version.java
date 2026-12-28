@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.threeai.zoumadi.engine.expression.Expression;
 import com.threeai.zoumadi.engine.expression.Node;
 import com.threeai.zoumadi.engine.expression.Parameter;
+import com.threeai.zoumadi.engine.expression.TimerTime;
 import com.threeai.zoumadi.engine.workflow.Step;
 import com.threeai.zoumadi.engine.workflow.Workflow;
 
@@ -35,6 +36,7 @@ final class Version {
     final List<Step> steps;
     private final Map<String, Step> byId = new HashMap<>();
     private final Map<String, Step.Catch> events = new HashMap<>();
+    private final Map<String, Step.Deadline> deadlines = new HashMap<>();
     private final Map<String, Node> nodes = new HashMap<>();
 
     private Version(String workflow, long number, long load, String bpmn, List<Step> steps) {
@@ -46,6 +48,7 @@ final class Version {
         for (Step step : steps) {
             byId.put(step.id(), step);
             for (Step.Catch event : step.catches()) events.put(event.event(), event);
+            for (Step.Deadline deadline : step.deadlines()) deadlines.put(deadline.event(), deadline);
         }
     }
 
@@ -67,6 +70,7 @@ final class Version {
                     parameters(written, "inputs", step.inputs());
                     parameters(written, "outputs", step.outputs());
                     catches(written, step.catches());
+                    deadlines(written, step.deadlines());
                 }
                 case GATEWAY -> {
                     ArrayNode paths = written.putArray("paths");
@@ -82,7 +86,9 @@ final class Version {
                     copies(written, "in", step.in());
                     copies(written, "out", step.out());
                     catches(written, step.catches());
+                    deadlines(written, step.deadlines());
                 }
+                case TIMER -> time(written.put("next", step.next()), step.time());
                 case END -> {
                     if (step.error() != null) {
                         ObjectNode error = written.putObject("error").put("code", step.error().code());
@@ -105,6 +111,25 @@ final class Version {
             if (caught.codeItem() != null) written.put("codeItem", caught.codeItem());
             if (caught.detailItem() != null) written.put("detailItem", caught.detailItem());
         }
+    }
+
+    /** A task's or a call's deadlines, when it has any. */
+    private static void deadlines(ObjectNode step, List<Step.Deadline> deadlines) {
+        if (deadlines.isEmpty()) return;
+        ArrayNode list = step.putArray("deadlines");
+        for (Step.Deadline deadline : deadlines) {
+            time(list.addObject().put("event", deadline.event()), deadline.time()).put("to", deadline.to());
+        }
+    }
+
+    /** The node with a timer event's time, its text under its place. */
+    private static ObjectNode time(ObjectNode node, TimerTime time) {
+        node.putObject("time").put(place(time.place()), time.text());
+        return node;
+    }
+
+    private static String place(TimerTime.Place place) {
+        return place == TimerTime.Place.DURATION ? "duration" : "date";
     }
 
     /** A call's copies under {@code name}, when it has any. */
@@ -183,6 +208,9 @@ final class Version {
             for (Step.Catch caught : step.catches()) {
                 if (!byId.containsKey(caught.to())) return false;
             }
+            for (Step.Deadline deadline : step.deadlines()) {
+                if (!byId.containsKey(deadline.to())) return false;
+            }
         }
         return true;
     }
@@ -196,13 +224,16 @@ final class Version {
                 List<Step.Parameter> inputs = parameters(node.get("inputs"));
                 List<Step.Parameter> outputs = parameters(node.get("outputs"));
                 List<Step.Catch> catches = catches(node.get("catches"));
-                if (next.isEmpty() || inputs == null || outputs == null || catches == null || !node.path("type").isTextual() || !node.path("tries").isIntegralNumber()
+                List<Step.Deadline> deadlines = deadlines(node.get("deadlines"));
+                if (next.isEmpty() || inputs == null || outputs == null || catches == null || deadlines == null
+                        || !node.path("type").isTextual() || !node.path("tries").isIntegralNumber()
                         || node.get("tries").asLong() < 1 || node.get("tries").asLong() > Integer.MAX_VALUE
                         || !node.path("wait").isTextual() || !Forms.DURATION.matcher(node.get("wait").asText()).matches()) {
                     return null;
                 }
                 return Step.task(id, node.get("type").asText(), node.get("tries").asInt(),
-                        Duration.parse(node.get("wait").asText())).with(inputs, outputs).to(next).catching(catches);
+                        Duration.parse(node.get("wait").asText())).with(inputs, outputs).to(next).catching(catches)
+                        .until(deadlines);
             }
             case "GATEWAY" -> {
                 return gateway(id, node);
@@ -220,10 +251,15 @@ final class Version {
                 List<Step.Copy> in = copies(node.get("in"));
                 List<Step.Copy> out = copies(node.get("out"));
                 List<Step.Catch> catches = catches(node.get("catches"));
-                if (next.isEmpty() || in == null || out == null || catches == null) return null;
+                List<Step.Deadline> deadlines = deadlines(node.get("deadlines"));
+                if (next.isEmpty() || in == null || out == null || catches == null || deadlines == null) return null;
                 return Step.call(id, node.get("workflow").asText(), binding,
                         binding == Step.Binding.LATEST ? null : node.get("version").asLong(), in, out).to(next)
-                        .catching(catches);
+                        .catching(catches).until(deadlines);
+            }
+            case "TIMER" -> {
+                TimerTime time = time(node.get("time"));
+                return next.isEmpty() || time == null ? null : Step.timer(id, time).to(next);
             }
             case "END" -> {
                 JsonNode error = node.get("error");
@@ -277,6 +313,34 @@ final class Version {
         return catches;
     }
 
+    /**
+     * A task's or a call's deadlines as its record holds them, none when it holds none; null when they are not in their
+     * form: at least one, each with its event, its time and the step it leads to.
+     */
+    private static List<Step.Deadline> deadlines(JsonNode list) {
+        if (list == null) return List.of();
+        if (!list.isArray() || list.isEmpty()) return null;
+        List<Step.Deadline> deadlines = new ArrayList<>();
+        for (JsonNode deadline : list) {
+            TimerTime time = time(deadline.get("time"));
+            if (!named(deadline.get("event")) || !named(deadline.get("to")) || time == null) return null;
+            deadlines.add(new Step.Deadline(deadline.get("event").asText(), time, deadline.get("to").asText()));
+        }
+        return deadlines;
+    }
+
+    /** A timer event's time, read once with its version; null when it is not one time that reads as the load found it. */
+    private static TimerTime time(JsonNode node) {
+        if (node == null || !node.isObject() || node.size() != 1) return null;
+        for (TimerTime.Place place : TimerTime.Place.values()) {
+            JsonNode text = node.get(place(place));
+            if (text != null && text.isTextual() && TimerTime.read(place, text.asText()) instanceof TimerTime.Accepted read) {
+                return read.time();
+            }
+        }
+        return null;
+    }
+
     /** Whether {@code node} is a text of at least one character. */
     private static boolean named(JsonNode node) {
         return node != null && node.isTextual() && !node.asText().isEmpty();
@@ -321,11 +385,13 @@ final class Version {
     }
 
     /**
-     * The error event {@code id} of a step of the version, at which an instance stands once the event has caught an
-     * error on a call; null when {@code id} is no error event.
+     * The step that the path of {@code id} leads to, an error event or a deadline of a step of the version: at a call,
+     * an instance stands at the event that caught or that ended the call until it moves on. Null when {@code id} is
+     * neither.
      */
-    Step.Catch event(String id) {
-        return events.get(id);
+    Step afterEvent(String id) {
+        if (events.containsKey(id)) return at(events.get(id).to());
+        return deadlines.containsKey(id) ? at(deadlines.get(id).to()) : null;
     }
 
     /**
@@ -341,7 +407,7 @@ final class Version {
         return every;
     }
 
-    /** The step the task or the call {@code id} leads to, or null when {@code id} is neither. */
+    /** The step the task, the call or the timer event {@code id} leads to, or null when {@code id} is none of them. */
     Step after(String id) {
         Step step = at(id);
         return step == null || step.next() == null ? null : at(step.next());

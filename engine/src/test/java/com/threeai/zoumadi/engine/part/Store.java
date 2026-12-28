@@ -7,6 +7,7 @@ import com.threeai.zoumadi.engine.workflow.Step;
 import com.threeai.zoumadi.engine.workflow.Workflow;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -18,9 +19,30 @@ import java.util.Map;
  */
 final class Store implements Reads.Last {
 
+    /** For a decision that asks no moment: reading it is an error. */
+    static final Clock NO_CLOCK = new Clock() {
+
+        @Override
+        public java.time.ZoneId getZone() {
+            return java.time.ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(java.time.ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public java.time.Instant instant() {
+            throw new AssertionError("The decision read the clock");
+        }
+    };
+
     final int part;
     final Versions versions = new Versions();
     final List<Decision.GoOn> goOns = new ArrayList<>();
+    /** The clock a decision's moment is read from; a test that works a duration out sets it. */
+    Clock clock = NO_CLOCK;
     Head head;
     private final Map<String, byte[]> latest = new HashMap<>();
     private final Map<String, Long> written = new HashMap<>();
@@ -69,17 +91,17 @@ final class Store implements Reads.Last {
     /** Decides the command at {@code position} as the part processor does, and keeps what it writes. */
     Decision decide(long position, String subject, String body, Decision.Limits limits) throws InterruptedException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        Found found = Reads.found(part, Decide.needs(part, subject, bytes, limits), versions, this);
+        Found found = Reads.found(part, Decide.needs(part, subject, bytes, limits), versions, this, clock);
         Decision decision = Decide.of(part, position, subject, bytes, head, limits, found, versions);
         for (int rounds = 1; decision.more() != null; rounds++) {
             // An error asks one calling instance at a time, 64 at most, beside what a decision asked before.
             if (rounds > 80) throw new AssertionError("The decision keeps asking for more: " + decision.more());
-            found = found.with(Reads.found(part, decision.more(), versions, this));
+            found = found.with(Reads.found(part, decision.more(), versions, this, clock));
             decision = Decide.of(part, position, subject, bytes, head, limits, found, versions);
         }
         for (Record record : decision.records()) put(record.subject(), record.data());
         head = decision.head();
-        if (decision.goOn() != null) goOns.add(decision.goOn());
+        goOns.addAll(decision.goOns());
         return decision;
     }
 

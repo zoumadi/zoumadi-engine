@@ -25,9 +25,9 @@ class ControlLineTest {
 
     @Test
     void aCredentialLongerThanTheClientsLimitRaisesItToTheCredentialAndAKibibyte(@TempDir Path directory) throws Exception {
-        // The engine's credential for six parts and five engines, as the parity environment issues it: 5203 characters.
-        Path credentials = creds(directory, "engine.creds", 5203);
-        assertEquals(5203 + 1024, Start.controlLine(Nats.credentials(credentials.toString()), CLIENT));
+        // The engine's credential for six parts and five engines, as the parity environment issues it: 4981 characters.
+        Path credentials = creds(directory, "engine.creds", 4981);
+        assertEquals(4981 + 1024, Start.controlLine(Nats.credentials(credentials.toString()), CLIENT));
     }
 
     @Test

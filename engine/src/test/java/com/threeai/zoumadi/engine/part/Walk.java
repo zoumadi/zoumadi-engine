@@ -12,6 +12,7 @@ import java.util.List;
 import static com.threeai.zoumadi.engine.part.Forms.JSON;
 import static com.threeai.zoumadi.engine.part.Forms.bytes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** One instance of one workflow walked through its steps, each command decided as the part processor decides it. */
 final class Walk {
@@ -74,11 +75,18 @@ final class Walk {
         return store.decide(position++, subject, body, limits);
     }
 
+    /** The one go on a decision gives, or null when it gives none. */
+    static Decision.GoOn goOn(Decision d) {
+        assertTrue(d.goOns().size() <= 1, () -> "more than one go on: " + d.goOns());
+        return d.goOns().isEmpty() ? null : d.goOns().get(0);
+    }
+
     static Decision carriedOut(Decision d) {
         assertEquals("carried out", d.result(), () -> d.code() + " " + new String(d.records().get(d.records().size() - 2)
                 .data(), java.nio.charset.StandardCharsets.UTF_8));
         for (Record record : d.records()) {
             String form = record.subject().contains(".inst.") ? "Instance" : record.subject().contains(".job.") ? "Job"
+                    : record.subject().contains(".time.") ? "TimeRecord"
                     : record.subject().contains(".out.") ? "Outcome" : "Head";
             assertEquals(List.of(), WireContract.errors(form, record.data()), record.subject());
         }

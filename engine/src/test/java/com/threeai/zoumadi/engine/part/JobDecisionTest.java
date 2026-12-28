@@ -325,6 +325,22 @@ class JobDecisionTest {
     }
 
     @Test
+    void aTimeKeepersCommandForAnInstanceWhoseRecordCannotBeReadMakesItFaulted() throws Exception {
+        // The second is in its form but for a link to another instance that is no instance identity.
+        String link = instance("ACTIVE", "Check").replace("\"data\":", "\"callingInstance\":\"1-7\",\"data\":");
+        for (String unreadable : List.of("not json", link)) {
+            for (String kind : List.of("wait-passed", "bound-passed")) {
+                Decision d = keeper(kind, 30, unreadable, job("RETRY_WAITING", 1, 2));
+                assertEquals(3, d.records().size(), kind + ": the Faulted instance, the outcome and the head");
+                JsonNode faulted = record(d, 0, INSTANCE_SUBJECT);
+                assertEquals("FAULTED The engine could not read the instance's record", faulted.get("state").asText() + " "
+                        + faulted.path("fault").path("reason").asText(), kind);
+                assertEquals("SYS_FOLD_UNPROCESSABLE", record(d, 1, "rec.1.out.n2.41").get("code").asText(), kind);
+            }
+        }
+    }
+
+    @Test
     void theTimeKeepersCommandsRunWhileTheInstanceIsRestrictedAndChangeNothingOfAFaultedOne() throws Exception {
         carriedOut(keeper("bound-passed", 30, instance("RESTRICTED", "Check"), job("IN_PROCESSING", 1, 3)), 3, "n2");
         carriedOut(keeper("wait-passed", 30, instance("RESTRICTED", "Check"), job("RETRY_WAITING", 1, 3)), 3, "n2");
@@ -395,13 +411,24 @@ class JobDecisionTest {
         String called = instance.replace("\"id\":\"1-7-1\"", "\"id\":\"1-7-1\",\"callingInstance\":\"" + longest + "\"");
         Found found = new Found(new Found.Read(INSTANCE_SUBJECT, bytes(called)), new Found.Read(JOB_SUBJECT, bytes(job)),
                 java.util.Map.of(), List.of(), java.util.Set.of(), java.util.Collections.singletonMap(longest, null),
-                java.util.Set.of(), null, List.of());
+                java.util.Set.of(), null, List.of(), null);
         Decision d = Decide.of(1, AT, "cmd.1.error.worker-1.check.credit", bytes(error), HEAD, limits, found, STEPS);
         carriedOut(d, 4);
         JsonNode written = record(d, 1, JOB_SUBJECT);
         assertEquals(longest, written.get("incident").get("notAsked").asText());
         assertTrue(d.records().get(1).data().length <= limits.largestRecord(), "with notAsked: "
                 + d.records().get(1).data().length + " > " + limits.largestRecord());
+        // An instance in Incident with its data at the limit and a time, whose workflow gives the event's id: within the
+        // room the job's failure text and business error take.
+        String timed = instance.replace("\"data\":", "\"time\":{\"event\":\"Late\",\"due\":\"-999999999-01-01T00:00:00Z\","
+                + "\"start\":" + Long.MAX_VALUE + "},\"data\":");
+        Version late = Loaded.version("orders", 2, Step.task("Check", "check.credit", 3, Duration.ofSeconds(10))
+                .until(List.of(new Step.Deadline("Late", Loaded.duration("PT1H"), "End"))), Step.end("End"));
+        Decision incident = Decide.of(1, AT, "cmd.1.failure.worker-1.check.credit", bytes(failure), HEAD, limits,
+                found(timed, job), (workflow, version) -> late);
+        carriedOut(incident, 4);
+        assertTrue(record(incident, 0, INSTANCE_SUBJECT).has("time"));
+        assertTrue(incident.records().get(0).data().length <= limits.largestRecord(), "an instance with a time");
         // The record's own fields at their longest, the words its reason gains about that instance among them, at the
         // longest the search gives: past the most call steps it asks. The step's id, which the workflow gives, is not
         // counted; the data, the failure text and the error are counted by their limits.
@@ -410,11 +437,11 @@ class JobDecisionTest {
                 .put("version", Long.MAX_VALUE).put("step", "").put("type", "\u0800".repeat(256))
                 .put("try", Integer.MAX_VALUE).put("triesLeft", Integer.MAX_VALUE).put("revision", Long.MAX_VALUE);
         own.putObject("data");
-        ObjectNode incident = (ObjectNode) own.get("incident");
-        String reason = incident.get("reason").asText();
+        ObjectNode cause = (ObjectNode) own.get("incident");
+        String reason = cause.get("reason").asText();
         assertEquals("The worker reported a business error that step Check gives no path for; the calling instance "
                 + longest + " was not asked: it is not there", reason);
-        incident.put("reason", reason.replace("step Check ", "step ").replace("is not there",
+        cause.put("reason", reason.replace("step Check ", "step ").replace("is not there",
                 "is more than 64 calls above the instance the error arose in")).put("errorCode", "").put("errorDetail", "");
         long counted = limits.largestRecord() - limits.instance() - 6L * limits.failureText() - limits.command();
         assertTrue(bytes(own.toString()).length <= counted, "the job's own fields: " + bytes(own.toString()).length

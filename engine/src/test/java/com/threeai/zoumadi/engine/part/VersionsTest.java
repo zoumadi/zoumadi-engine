@@ -3,6 +3,7 @@
 
 package com.threeai.zoumadi.engine.part;
 
+import com.threeai.zoumadi.engine.expression.TimerTime;
 import com.threeai.zoumadi.engine.expression.Value;
 import com.threeai.zoumadi.engine.expression.Node;
 import com.threeai.zoumadi.engine.workflow.Step;
@@ -93,6 +94,49 @@ class VersionsTest {
                 {"\"detail\":\"A fixed detail\"", "\"detail\":7"}, {"{\"code\":\"GONE\"}", "\"GONE\""},
                 {"[{\"event\":\"Failed\",\"code\":\"FAILED\",\"to\":\"Gone\",\"detailItem\":\"why\"}]", "[]"},
                 {"[{\"event\":\"Failed\",\"code\":\"FAILED\",\"to\":\"Gone\",\"detailItem\":\"why\"}]", "{}"}}) {
+            assertTrue(text.contains(change[0]), change[0] + " in " + text);
+            assertNull(Version.read("rec.1.ver.orders.1", text.replace(change[0], change[1]).getBytes(StandardCharsets.UTF_8)),
+                    change[0] + " -> " + change[1]);
+        }
+    }
+
+    @Test
+    void aVersionsTimerEventsAndDeadlinesAreReadBackAndARecordOutOfTheirFormIsNoVersion() {
+        TimerTime hour = Loaded.duration("PT1H");
+        TimerTime due = Loaded.date("${due}");
+        List<Step> steps = List.of(
+                Step.task("Check", "check", 3, Duration.ofSeconds(10)).to("Pause")
+                        .catching(List.of(new Step.Catch("Any", null, "End", null, null)))
+                        .until(List.of(new Step.Deadline("Late", hour, "End"), new Step.Deadline("Later", due, "Check"))),
+                Step.timer("Pause", due).to("Pay"),
+                Step.call("Pay", "billing", Step.Binding.LATEST, null).to("End")
+                        .until(List.of(new Step.Deadline("PayLate", Loaded.duration("PT2H"), "Gone"))),
+                Step.end("End"), Step.end("Gone"));
+        byte[] record = Version.record(new Workflow("orders", steps), 1, 9, "<file/>");
+        assertEquals(List.of(), WireContract.errors("Version", record));
+        Version read = Version.read("rec.1.ver.orders.1", record);
+        assertEquals(steps, read.steps);
+        assertEquals("Pay", read.after("Pause").id());
+        assertEquals(List.of("End", "Check", "Gone", "End"), java.util.stream.Stream.of("Late", "Later", "PayLate", "Any")
+                .map(event -> read.afterEvent(event).id()).toList(), "where a deadline's or an error event's path leads");
+        assertNull(read.afterEvent("Pause"), "a timer event in a path is a step");
+        // A record that holds neither gives steps with none.
+        String plain = new String(RECORD, StandardCharsets.UTF_8);
+        assertFalse(plain.contains("deadlines") || plain.contains("time"), plain);
+        assertEquals(List.of(), Version.read(SUBJECT, RECORD).at("Check").deadlines());
+        // A record that holds one of them out of its form, or a deadline that leads to no step of it, is no version.
+        String text = new String(record, StandardCharsets.UTF_8);
+        String late = "{\"event\":\"PayLate\",\"time\":{\"duration\":\"PT2H\"},\"to\":\"Gone\"}";
+        String pause = "\"what\":\"TIMER\",\"next\":\"Pay\",\"time\":{\"date\":\"${due}\"}";
+        for (String[] change : new String[][]{{"\"to\":\"Gone\"", "\"to\":\"Nowhere\""}, {"\"to\":\"Gone\"", "\"to\":7"},
+                {"\"event\":\"PayLate\"", "\"event\":\"\""}, {"\"event\":\"PayLate\",", ""},
+                {"{\"duration\":\"PT2H\"}", "{\"duration\":\"2h\"}"}, {"{\"duration\":\"PT2H\"}", "{\"duration\":\"${a.b}\"}"},
+                {"{\"duration\":\"PT2H\"}", "{\"date\":\"PT2H\"}"}, {"{\"duration\":\"PT2H\"}", "{\"duration\":7}"},
+                {"{\"duration\":\"PT2H\"}", "{}"}, {"{\"duration\":\"PT2H\"}", "\"PT2H\""},
+                {"{\"duration\":\"PT2H\"}", "{\"duration\":\"PT2H\",\"date\":\"2027-03-01T12:00Z\"}"},
+                {"\"time\":{\"duration\":\"PT2H\"},", ""}, {"[" + late + "]", "[]"}, {"[" + late + "]", late},
+                {pause, "\"what\":\"TIMER\",\"next\":\"Pay\""}, {pause, pause.replace("\"next\":\"Pay\",", "")},
+                {pause, pause.replace("Pay", "Nowhere")}, {pause, pause.replace("${due}", "tomorrow")}}) {
             assertTrue(text.contains(change[0]), change[0] + " in " + text);
             assertNull(Version.read("rec.1.ver.orders.1", text.replace(change[0], change[1]).getBytes(StandardCharsets.UTF_8)),
                     change[0] + " -> " + change[1]);

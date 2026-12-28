@@ -109,4 +109,11 @@ public final class Job {
         next.remove("wait");
         return next;
     }
+
+    /** The job as the decision at {@code position} writes it Cancelled: given to no worker, its incident ended. */
+    ObjectNode cancelled(long position) {
+        ObjectNode next = next(position).put("state", "CANCELLED");
+        next.remove("incident");
+        return next;
+    }
 }

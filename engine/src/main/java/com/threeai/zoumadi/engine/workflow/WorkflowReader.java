@@ -5,6 +5,7 @@ package com.threeai.zoumadi.engine.workflow;
 
 import com.threeai.zoumadi.engine.expression.Expression;
 import com.threeai.zoumadi.engine.expression.Parameter;
+import com.threeai.zoumadi.engine.expression.TimerTime;
 import org.cibseven.bpm.model.bpmn.Bpmn;
 import org.w3c.dom.Attr;
 import org.w3c.dom.Document;
@@ -43,8 +44,8 @@ import java.util.regex.Pattern;
  * fails, in the load's order: over the file's elements in the order they stand in it, each element's checks in the order
  * of the codes {@code VAL_UNSAFE_PROCESS_ID}, {@code VAL_BPMN_PARSE_FAILED}, {@code VAL_BPMN_DIALECT_VIOLATION},
  * {@code VAL_EXPRESSION_UNSUPPORTED}, {@code VAL_TOPIC_RESERVED}, {@code VAL_TOPIC_INVALID_GRAMMAR}; then the paths
- * its steps stand on, and last the loops of gateways only. The file's errors, the error events on its tasks and calls
- * and its error end events are read with their steps. It reads only the file it is given: never the broker, and never
+ * its steps stand on, and last the loops of gateways and timer events only. The file's errors, the error events and the
+ * deadlines on its tasks and calls and its error end events are read with their steps. It reads only the file it is given: never the broker, and never
  * another file.
  */
 public final class WorkflowReader {
@@ -76,6 +77,10 @@ public final class WorkflowReader {
     private static final String BPMNDI = "http://www.omg.org/spec/BPMN/20100524/DI";
     private static final String CAMUNDA = "http://camunda.org/schema/1.0/bpmn";
     private static final String MODELER = "http://camunda.org/schema/modeler/1.0";
+    private static final String ERROR = "errorEventDefinition";
+    private static final String TIMER = "timerEventDefinition";
+    /** A timer event in a path, as the file writes it. */
+    private static final String CATCH = "intermediateCatchEvent";
     private static final String XSI = XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI;
 
     /** A workflow's name: segments of letters, digits and {@code - _ / =} joined by single dots, at most {@link #NAME} characters. */
@@ -268,21 +273,26 @@ public final class WorkflowReader {
         private final Map<String, List<Step.Copy>> outs = new HashMap<>();
         /** The file's errors by their ids: an event may name one that stands after it in the file. */
         private final Map<String, Element> errors = new HashMap<>();
-        /** The kind of each element of the process, by its id, once an error event asks for the step it is on. */
+        /** The kind of each element of the process, by its id, once an event on a boundary asks for the step it is on. */
         private Map<String, String> kinds;
-        /** The error events by their ids, in the order of the file, each as it was read but for its path. */
-        private final Map<String, Caught> events = new LinkedHashMap<>();
+        /** The error events and the deadlines by their ids, in the order of the file, each as it was read but for its path. */
+        private final Map<String, Bound> events = new LinkedHashMap<>();
         /** Each step with a code an error event on it catches, the code null for every code: of one step no two the same. */
         private final Set<List<String>> catching = new HashSet<>();
         /** Each step's error events in the order of the file, by the step's id, once the steps are formed. */
         private Map<String, List<Step.Catch>> catches;
-        /** The step each error event's path leads to, by the event's id. */
+        /** Each step's deadlines in the order of the file, by the step's id, once the steps are formed. */
+        private Map<String, List<Step.Deadline>> deadlines;
+        /** The step the path of each event on a boundary leads to, by the event's id. */
         private final Map<String, String> leads = new HashMap<>();
         /** The error each error end event gives, by the end event's id. */
         private final Map<String, Step.EndError> thrown = new HashMap<>();
 
-        /** An error event as its element gives it: the step it is on, the code it catches or null, the items it names. */
-        private record Caught(Element element, String on, String code, String codeItem, String detailItem) {
+        /**
+         * An event on a boundary as its element gives it, and the step it is on: a deadline with its time, or an error
+         * event, whose time is null, with the code it catches or null and the items it names.
+         */
+        private record Bound(Element element, String on, TimerTime time, String code, String codeItem, String detailItem) {
         }
 
         Walk(int place, Document document) {
@@ -331,7 +341,8 @@ public final class WorkflowReader {
             for (Element child : children(element)) {
                 if (is(child, BPMN, "documentation")) continue;
                 if (is(child, BPMN, "startEvent") || is(child, BPMN, "endEvent") || is(child, BPMN, "serviceTask")
-                        || is(child, BPMN, "callActivity") || is(child, BPMN, "exclusiveGateway")) {
+                        || is(child, BPMN, "callActivity") || is(child, BPMN, "exclusiveGateway")
+                        || is(child, BPMN, "intermediateCatchEvent")) {
                     step(child);
                 } else if (is(child, BPMN, "boundaryEvent")) {
                     event(child);
@@ -361,9 +372,9 @@ public final class WorkflowReader {
         }
 
         /**
-         * An error event: a boundary event on a service task or a call, interrupting, with one error event definition.
-         * It catches the code of the error it names, or every code when it names none or one with no code; of one step
-         * no two catch the same.
+         * An event on the boundary of a service task or a call, interrupting: an error event, with one error event
+         * definition, or a deadline, with one timer event definition. An error event catches the code of the error it
+         * names, or every code when it names none or one with no code; of one step no two catch the same.
          */
         private void event(Element element) throws Refusal {
             String id = element.getAttribute("id");
@@ -371,11 +382,12 @@ public final class WorkflowReader {
             attributes(element, Set.of("id", "name", "attachedToRef", "cancelActivity"), Set.of("asyncBefore", "asyncAfter"),
                     named(element));
             if (id.isEmpty()) throw new Refusal(workflow, DIALECT, where + " has no id; give it one");
-            Element definition = definition(element, where);
+            Element definition = definition(element, where, Set.of(ERROR, TIMER));
             if (definition == null) {
-                throw new Refusal(workflow, DIALECT, where + " has no trigger; give it one error event definition, or "
-                        + "remove it");
+                throw new Refusal(workflow, DIALECT, where + " has no trigger; give it one error event definition or one "
+                        + "timer event definition, or remove it");
             }
+            boolean timer = is(definition, BPMN, TIMER);
             if (kinds == null) {
                 kinds = new HashMap<>();
                 for (Element child : children(process)) {
@@ -389,8 +401,12 @@ public final class WorkflowReader {
             }
             String interrupts = element.getAttribute("cancelActivity");
             if (interrupts.equals("false") || interrupts.equals("0")) {
-                throw new Refusal(workflow, DIALECT, where + " does not interrupt its step; remove cancelActivity, an "
-                        + "error event ends the step it is on");
+                throw new Refusal(workflow, DIALECT, where + " does not interrupt its step; remove cancelActivity, "
+                        + (timer ? "a timer event" : "an error event") + " on a step ends it");
+            }
+            if (timer) {
+                events.put(id, new Bound(element, on, time(definition, element, where), null, null, null));
+                return;
             }
             String code = null;
             if (definition.hasAttribute("errorRef")) {
@@ -409,30 +425,84 @@ public final class WorkflowReader {
                         + "catches every code" : " is its step's second error event for one code") + "; keep one of "
                         + "the two");
             }
-            events.put(id, new Caught(element, on, code, codeItem, detailItem));
+            events.put(id, new Bound(element, on, null, code, codeItem, detailItem));
         }
 
         /**
-         * The one error event definition of an event, or null when it holds none; anything else it holds, and a second
-         * definition, are refused.
+         * The one definition of an event, of one of the {@code kinds}, or null when it holds none; anything else it holds,
+         * and a second definition, are refused.
          */
-        private Element definition(Element event, String where) throws Refusal {
+        private Element definition(Element event, String where, Set<String> kinds) throws Refusal {
             Element definition = null;
             for (Element child : children(event)) {
                 if (is(child, BPMN, "documentation") || is(child, BPMN, "incoming") || is(child, BPMN, "outgoing")) {
                     continue;
                 }
-                if (!is(child, BPMN, "errorEventDefinition")) throw outside(child, event);
+                if (!BPMN.equals(child.getNamespaceURI()) || !kinds.contains(child.getLocalName())) throw outside(child, event);
                 if (definition != null) {
-                    throw new Refusal(workflow, DIALECT, where + " has a second error event definition; keep one");
+                    throw new Refusal(workflow, DIALECT, where + " has a second event definition; keep one");
                 }
                 definition = child;
             }
-            if (definition == null) return null;
+            if (definition == null || is(definition, BPMN, TIMER)) return definition;
             attributes(definition, Set.of("id", "errorRef"), Set.of("errorCodeVariable", "errorMessageVariable"),
                     "the error event definition of " + named(event));
             for (Element child : children(definition)) throw outside(child, event);
             return definition;
+        }
+
+        /**
+         * The time of a timer event, from its definition: one duration or one date, a constant in the form of its place or
+         * one whole expression the product reads, without the space around it.
+         */
+        private TimerTime time(Element definition, Element event, String where) throws Refusal {
+            attributes(definition, Set.of("id"), Set.of(), "the timer event definition of " + named(event));
+            // The schema gives a definition one time at most: the model library reads no file with a second.
+            Element written = null;
+            for (Element child : children(definition)) {
+                if (is(child, BPMN, "timeCycle")) {
+                    throw new Refusal(workflow, DIALECT, where + " has a repeating time, which the product does not run; give "
+                            + "it one duration in timeDuration or one date in timeDate");
+                }
+                if (!is(child, BPMN, "timeDuration") && !is(child, BPMN, "timeDate")) throw outside(child, event);
+                written = child;
+            }
+            if (written == null) {
+                throw new Refusal(workflow, DIALECT, where + " has no time; give it one duration in timeDuration or one date "
+                        + "in timeDate");
+            }
+            String of = "The " + written.getLocalName() + " of " + named(event) + of();
+            boolean script = formal(written, event, of);
+            boolean duration = written.getLocalName().equals("timeDuration");
+            TimerTime.Read read = TimerTime.read(duration ? TimerTime.Place.DURATION : TimerTime.Place.DATE,
+                    written.getTextContent());
+            if (script) throw new Refusal(workflow, EXPRESSION, of + " is a script; write a constant, or one whole ${...}");
+            return switch (read) {
+                case TimerTime.Accepted accepted -> accepted.time();
+                case TimerTime.Unsupported unsupported -> throw new Refusal(workflow, EXPRESSION, of + " holds "
+                        + unsupported.why().holds() + "; " + unsupported.why().change());
+                case TimerTime.OutOfForm form -> throw new Refusal(workflow, DIALECT, of + (duration ? " is not in the form "
+                        + "of a duration; write it as PT10M, P1DT12H or P1M is written, each number whole and of at most "
+                        + "nine digits, or as one whole ${...}" : " is not in the form of a date; write it with its day, its "
+                        + "hour and minute and its time zone, as 2027-03-01T12:00:00Z is written, or as one whole ${...}"));
+            };
+        }
+
+        /**
+         * Checks an element that holds an expression, a path's condition or a timer event's time, of {@code in}: its
+         * attributes, no element inside it, and a formal expression when it names its type. Whether it is a script, which
+         * no such element may be.
+         */
+        private boolean formal(Element expression, Element in, String where) throws Refusal {
+            attributes(expression, Set.of("id", "language"), Set.of("resource"), (is(expression, BPMN, "conditionExpression")
+                    ? "the condition of " : "the " + expression.getLocalName() + " of ") + named(in));
+            for (Element child : children(expression)) throw outside(child, in);
+            String type = expression.getAttributeNS(XSI, "type");
+            if (!type.isEmpty() && !type.substring(type.indexOf(':') + 1).equals("tFormalExpression")) {
+                throw new Refusal(workflow, DIALECT, where + " is of a type the product does not read; make it a "
+                        + "tFormalExpression");
+            }
+            return expression.hasAttribute("language") || expression.hasAttributeNS(CAMUNDA, "resource");
         }
 
         /** The item an error event names in {@code attribute}, or null when it names none. */
@@ -493,8 +563,15 @@ public final class WorkflowReader {
             }
             if (kind.equals("endEvent")) {
                 ends.add(id);
-                Element definition = definition(element, "The " + where);
+                Element definition = definition(element, "The " + where, Set.of(ERROR));
                 if (definition != null) thrown(element, definition, where);
+            } else if (kind.equals(CATCH)) {
+                Element definition = definition(element, "The " + where, Set.of(TIMER));
+                if (definition == null) {
+                    throw new Refusal(workflow, DIALECT, "The " + where + " has no trigger; give it one timer event "
+                            + "definition, or remove it");
+                }
+                formed.put(id, Step.timer(id, time(definition, element, "The " + where)));
             } else {
                 for (Element child : children(element)) {
                     if (is(child, BPMN, "documentation") || is(child, BPMN, "incoming") || is(child, BPMN, "outgoing")) {
@@ -712,14 +789,7 @@ public final class WorkflowReader {
         /** A path's condition: one whole expression the product reads, without the space around it. */
         private String condition(Element condition, Element flow) throws Refusal {
             String where = "The condition of " + named(flow) + of();
-            attributes(condition, Set.of("id", "language"), Set.of("resource"), "the condition of " + named(flow));
-            for (Element child : children(condition)) throw outside(child, flow);
-            String type = condition.getAttributeNS(XSI, "type");
-            if (!type.isEmpty() && !type.substring(type.indexOf(':') + 1).equals("tFormalExpression")) {
-                throw new Refusal(workflow, DIALECT, where + " is of a type the product does not read; make it a "
-                        + "tFormalExpression");
-            }
-            if (condition.hasAttribute("language") || condition.hasAttributeNS(CAMUNDA, "resource")) {
+            if (formal(condition, flow, where)) {
                 throw new Refusal(workflow, EXPRESSION, where + " is a script; write it as one whole ${...}");
             }
             String text = condition.getTextContent().trim();
@@ -730,11 +800,11 @@ public final class WorkflowReader {
         }
 
         /**
-         * The paths out of each step, in the order of the file. Each joins two steps; a task, a call and the start event
-         * have one, with no condition; of a gateway with more than one, each has a condition but its default; an end
-         * event has none. An error event has one path out, to a step and with no condition, and none in; its path is not
-         * one of the step it is on, and a step it leads to is on a path from the start event when that step is. Every
-         * step stands on a path from the start event to an end event, and no loop is of gateways only.
+         * The paths out of each step, in the order of the file. Each joins two steps; a task, a call, a timer event in a
+         * path and the start event have one, with no condition; of a gateway with more than one, each has a condition but its default; an end
+         * event has none. An event on a boundary has one path out, to a step and with no condition, and none in; its path is not
+         * the one path out of the step it is on, and counts as one that leads on from that step: every
+         * step stands on a path from the start event to an end event, and no loop is of gateways and timer events only.
          */
         private Map<String, List<Element>> paths() throws Refusal {
             if (start == null) {
@@ -761,12 +831,16 @@ public final class WorkflowReader {
                 from.computeIfAbsent(target, id -> new ArrayList<>()).add(source);
             }
             Map<String, List<String>> caught = new HashMap<>();
-            for (Map.Entry<String, Caught> event : events.entrySet()) {
+            for (Map.Entry<String, Bound> event : events.entrySet()) {
                 if (!leads.containsKey(event.getKey())) {
                     throw new Refusal(workflow, DIALECT, "The " + named(event.getValue().element()) + of() + " has no path "
-                            + "out; join it to the step that goes on after its error");
+                            + "out; join it to the step that goes on after "
+                            + (event.getValue().time() == null ? "its error" : "its time has come"));
                 }
-                caught.computeIfAbsent(event.getValue().on(), id -> new ArrayList<>()).add(leads.get(event.getKey()));
+                String step = event.getValue().on();
+                String to = leads.get(event.getKey());
+                caught.computeIfAbsent(step, id -> new ArrayList<>()).add(to);
+                from.computeIfAbsent(to, id -> new ArrayList<>()).add(step);
             }
             Set<String> reached = reached(Set.of(start), id -> {
                 List<String> next = targets(out, id);
@@ -794,15 +868,16 @@ public final class WorkflowReader {
             return out;
         }
 
-        /** A path that leaves an error event or leads into one: the event's one path out, to a step, with no condition. */
+        /** A path that leaves an event on a boundary or leads into one: the event's one path out, to a step, with no condition. */
         private void caught(Element flow, String source, String target) throws Refusal {
             String where = "The " + named(flow) + of();
             if (events.containsKey(target)) {
                 throw new Refusal(workflow, DIALECT, "The " + named(events.get(target).element()) + of() + " has a path in; "
-                        + "remove that path, an error event is entered only by an error of its step");
+                        + "remove that path, " + (events.get(target).time() == null ? "an error event is entered only by an "
+                        + "error of its step" : "a timer event on a step is entered only when its time comes"));
             }
             if (!steps.containsKey(target)) {
-                throw new Refusal(workflow, DIALECT, where + " does not join two steps; join the error event to a step "
+                throw new Refusal(workflow, DIALECT, where + " does not join two steps; join the event to a step "
                         + "with it, or remove it");
             }
             if (target.equals(start)) {
@@ -871,14 +946,14 @@ public final class WorkflowReader {
         }
 
         /**
-         * Refuses a loop of gateways only: an instance that enters it would never leave. The walk goes from gateway to
-         * gateway and keeps the way it came, so that each is gone through once; a path back to a gateway on that way is
-         * a loop, named by the first of its gateways in the file.
+         * Refuses a loop of gateways and timer events only: an instance that enters it would never leave. The walk goes
+         * from one of them to the next and keeps the way it came, so that each is gone through once; a path back to one on
+         * that way is a loop, named by the first of its elements in the file.
          */
         private void loop(Map<String, List<Element>> out) throws Refusal {
             Set<String> done = new HashSet<>();
             for (Map.Entry<String, Element> step : steps.entrySet()) {
-                if (!is(step.getValue(), BPMN, "exclusiveGateway") || !done.add(step.getKey())) continue;
+                if (!passed(step.getValue()) || !done.add(step.getKey())) continue;
                 Map<String, Iterator<String>> way = new LinkedHashMap<>();
                 Deque<String> stack = new ArrayDeque<>();
                 stack.push(step.getKey());
@@ -891,7 +966,7 @@ public final class WorkflowReader {
                     }
                     String to = left.next();
                     if (way.containsKey(to)) throw looped(to, way.keySet());
-                    if (is(steps.get(to), BPMN, "exclusiveGateway") && done.add(to)) {
+                    if (passed(steps.get(to)) && done.add(to)) {
                         stack.push(to);
                         way.put(to, targets(out, to).iterator());
                     }
@@ -899,19 +974,24 @@ public final class WorkflowReader {
             }
         }
 
+        /** Whether an instance goes through the step with no job and no call: a gateway, or a timer event in a path. */
+        private static boolean passed(Element step) {
+            return is(step, BPMN, "exclusiveGateway") || is(step, BPMN, CATCH);
+        }
+
         private Refusal looped(String to, Set<String> way) {
             Set<String> loop = new HashSet<>();
             boolean in = false;
-            for (String gateway : way) {
-                in |= gateway.equals(to);
-                if (in) loop.add(gateway);
+            for (String step : way) {
+                in |= step.equals(to);
+                if (in) loop.add(step);
             }
             String first = null;
             for (String id : steps.keySet()) {
                 if (first == null && loop.contains(id)) first = id;
             }
-            return new Refusal(workflow, DIALECT, "The " + named(steps.get(first)) + of() + " is in a loop of gateways only, "
-                    + "which an instance would never leave; put a service task or a call in the loop, or remove a path of it");
+            return new Refusal(workflow, DIALECT, "The " + named(steps.get(first)) + of() + " is in a loop of gateways and "
+                    + "timer events only, which an instance would never leave; put a service task or a call in the loop, or remove a path of it");
         }
 
         /** The steps: the one the start event leads to, then the others in the order of the file. */
@@ -929,13 +1009,20 @@ public final class WorkflowReader {
             if (formed.containsKey(id)) {
                 if (catches == null) {
                     catches = new HashMap<>();
-                    for (Map.Entry<String, Caught> event : events.entrySet()) {
-                        Caught read = event.getValue();
+                    deadlines = new HashMap<>();
+                    for (Map.Entry<String, Bound> event : events.entrySet()) {
+                        Bound read = event.getValue();
+                        if (read.time() != null) {
+                            deadlines.computeIfAbsent(read.on(), on -> new ArrayList<>()).add(new Step.Deadline(
+                                    event.getKey(), read.time(), leads.get(event.getKey())));
+                            continue;
+                        }
                         catches.computeIfAbsent(read.on(), on -> new ArrayList<>()).add(new Step.Catch(event.getKey(),
                                 read.code(), leads.get(event.getKey()), read.codeItem(), read.detailItem()));
                     }
                 }
-                return formed.get(id).to(targets(out, id).get(0)).catching(catches.getOrDefault(id, List.of()));
+                return formed.get(id).to(targets(out, id).get(0)).catching(catches.getOrDefault(id, List.of()))
+                        .until(deadlines.getOrDefault(id, List.of()));
             }
             List<Step.Path> paths = new ArrayList<>();
             for (Element flow : out.get(id)) {
@@ -960,7 +1047,8 @@ public final class WorkflowReader {
                         : namespace.equals(XMLConstants.XMLNS_ATTRIBUTE_NS_URI)
                         || namespace.equals(CAMUNDA) && camunda.contains(attribute.getLocalName())
                         || namespace.equals(MODELER) && is(element, BPMN, "definitions")
-                        || namespace.equals(XSI) && is(element, BPMN, "conditionExpression");
+                        || namespace.equals(XSI) && (is(element, BPMN, "conditionExpression")
+                        || is(element, BPMN, "timeDuration") || is(element, BPMN, "timeDate"));
                 if (!allowed) {
                     String attributeName = CAMUNDA.equals(namespace) ? "camunda:" + attribute.getLocalName()
                             : attribute.getName();

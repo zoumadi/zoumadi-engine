@@ -7,7 +7,7 @@ import java.util.List;
 
 /**
  * What one command's decision writes: the records it changes, then its outcome and the head, as one atomic
- * batch, each in its form of {@code api/asyncapi.yaml}; before the batch, the go on it gives; and,
+ * batch, each in its form of {@code api/asyncapi.yaml}; before the batch, the go ons it gives; and,
  * once the batch is stored, each job it made Waiting to the channel of its type. {@link Decide}
  * makes it. A decision that needs records it was not given names them instead, and is made again once they are read.
  *
@@ -15,13 +15,13 @@ import java.util.List;
  * @param head     the head the decision writes
  * @param result   for the decided counter, {@code carried out} or {@code refused}
  * @param messages the jobs the decision made Waiting, each as its message on its type's channel
- * @param goOn     the go on the decision gives, or null
+ * @param goOns    the go ons the decision gives, in the order they are written; most give none
  * @param more     what more the decision needs read before it can be made, or null once it is made
  * @param code     the refusal's code, or null when the command is carried out
  * @param raised   the incidents the decision raises and the instances it makes Faulted
  * @param issued   the type of each job the decision issues, for the issued counter
  */
-public record Decision(List<Record> records, Head head, String result, List<JobMessage> messages, GoOn goOn,
+public record Decision(List<Record> records, Head head, String result, List<JobMessage> messages, List<GoOn> goOns,
                        Needs more, String code, List<Raised> raised, List<String> issued) {
 
     /** The most records the broker stores in one atomic batch, the head among them. */
@@ -46,7 +46,7 @@ public record Decision(List<Record> records, Head head, String result, List<JobM
 
     /** A decision not yet made: it needs {@code more} read. */
     static Decision needing(Needs more) {
-        return new Decision(List.of(), null, "more", List.of(), null, more, null, List.of(), List.of());
+        return new Decision(List.of(), null, "more", List.of(), List.of(), more, null, List.of(), List.of());
     }
 
     /**

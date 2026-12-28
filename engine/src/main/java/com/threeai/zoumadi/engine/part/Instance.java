@@ -41,9 +41,28 @@ final class Instance {
                 && (!node.has("step") || node.get("step").isTextual())
                 && (!node.has("version") || node.get("version").isIntegralNumber())
                 && (!node.has("incident") || node.get("incident").isObject())
-                && (!node.has("callingInstance") || node.get("callingInstance").isTextual())
-                && (!node.has("calledInstance") || node.get("calledInstance").isTextual());
+                && time(node.get("time"))
+                && link(node.get("callingInstance"))
+                && link(node.get("calledInstance"));
         return inForm ? new Instance(subject, (ObjectNode) node) : null;
+    }
+
+    /**
+     * Whether a link to another instance, when the record holds one, is an instance identity. The link goes into the
+     * subject the other instance's record is read by, so a text of another form is no link.
+     */
+    private static boolean link(JsonNode identity) {
+        return identity == null || identity.isTextual() && Forms.INSTANCE.matcher(identity.asText()).matches();
+    }
+
+    /** Whether the time of its step, when the record holds one, is in its form: its event, its due moment and its start. */
+    private static boolean time(JsonNode time) {
+        if (time == null) return true;
+        JsonNode start = time.path("start");
+        return time.path("event").isTextual() && !time.get("event").asText().isEmpty()
+                && time.path("due").isTextual() && Forms.moment(time.get("due").asText())
+                && start.isIntegralNumber() && start.canConvertToLong() && start.asLong() >= 1
+                && (!time.has("come") || time.get("come").isBoolean() && time.get("come").asBoolean());
     }
 
     /**
@@ -85,6 +104,21 @@ final class Instance {
     /** Whether its step's incident is of one of the task's inputs, worked out when its job was issued or retried. */
     boolean hasInputIncident() {
         return hasIncident() && node.get("incident").has("input");
+    }
+
+    /** Whether its step's incident is of a time that is not usable, worked out when the step was to start. */
+    boolean hasTimerIncident() {
+        return hasIncident() && node.get("incident").has("timer");
+    }
+
+    /** The time of its step, or null when its step has none or has not started. */
+    JsonNode time() {
+        return node.get("time");
+    }
+
+    /** Whether the time of its step has come while it was Restricted, which its lift then decides by. */
+    boolean timeHasCome() {
+        return time() != null && time().has("come");
     }
 
     /** Whether another instance called it, so that it is not a root. */

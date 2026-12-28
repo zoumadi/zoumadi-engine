@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import com.threeai.zoumadi.engine.expression.NoValue;
 import com.threeai.zoumadi.engine.expression.Result;
+import com.threeai.zoumadi.engine.expression.TimerTime;
 import com.threeai.zoumadi.engine.expression.Value;
 import com.threeai.zoumadi.engine.expression.WorkOut;
 import com.threeai.zoumadi.engine.workflow.Step;
@@ -17,10 +18,12 @@ import com.threeai.zoumadi.engine.workflow.Workflow;
 import com.threeai.zoumadi.engine.workflow.WorkflowReader;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -31,8 +34,9 @@ import static com.threeai.zoumadi.engine.part.Forms.field;
 
 /**
  * The decisions of a part's commands: from a command, and the records
- * read for it, the records to write and the outcome. It reads neither the broker nor the clock, so the same command and
- * the same records give the same decision; the part processor makes the reads and the write.
+ * read for it, the records to write and the outcome. It reads neither the broker nor the clock, so the same command, the
+ * same records and, where a decision asks for it, the same moment give the same decision; the part processor makes the
+ * reads and the write.
  */
 final class Decide {
 
@@ -91,6 +95,7 @@ final class Decide {
             case TAKE, WORKING, DONE, FAILURE, ERROR ->
                     worker(made, channel, command, body.length, limits, found, steps);
             case WAIT_PASSED, BOUND_PASSED -> keeper(made, channel.kind(), command, body.length, limits, found);
+            case TIME_PASSED -> timePassed(made, command, body.length, limits, found, steps);
             case GO_ON -> goOn(made, command, body.length, limits, found, steps);
             case LOAD -> load(made, command, body.length, limits, found);
             case START -> throw new IllegalStateException("a start is decided above");
@@ -130,6 +135,11 @@ final class Decide {
             case WAIT_PASSED, BOUND_PASSED -> {
                 String job = command.get("job").asText();
                 yield Forms.ofPart(job, part) ? new Needs(Forms.instanceOf(job), job, false) : Needs.NOTHING;
+            }
+            // A time that comes Cancels the job of its step and moves the instance along a path of its version.
+            case TIME_PASSED -> {
+                String instance = command.get("instance").asText();
+                yield Forms.ofPart(instance, part) ? new Needs(instance, null, true, true) : Needs.NOTHING;
             }
             // A go on reads the instance it names and the steps of its version; what more it needs, it asks for. A
             // cancel's reads only the chain from the first instance below that its cancel did not end.
@@ -174,6 +184,7 @@ final class Decide {
         JsonNode code = field(command, "errorCode");
         JsonNode detail = field(command, "errorDetail");
         JsonNode revision = field(command, "revision");
+        JsonNode start = field(command, "start");
         JsonNode files = field(command, "files");
         String reference = !form(instance, Forms.INSTANCE) ? "instance"
                 : step != null && !(step.isTextual() && !step.asText().isEmpty()) ? "step"
@@ -198,6 +209,8 @@ final class Decide {
                     : data != null && !Forms.dataMap(data) ? "data" : null;
             case WAIT_PASSED, BOUND_PASSED -> !form(job, Forms.JOB) ? "job"
                     : revision != null && !(revision.isIntegralNumber() && revision.asLong() >= 1) ? "revision" : null;
+            case TIME_PASSED -> !form(instance, Forms.INSTANCE) ? "instance"
+                    : start != null && !(start.isIntegralNumber() && start.asLong() >= 1) ? "start" : null;
             case GO_ON -> !form(instance, Forms.INSTANCE) ? "instance"
                     : revision != null && !(revision.isIntegralNumber() && revision.asLong() >= 1) ? "revision"
                     : !form(field(command, "below"), Forms.INSTANCE) ? "below" : null;
@@ -232,6 +245,8 @@ final class Decide {
             case ERROR -> report != null ? report : field(command, "errorCode") == null ? "errorCode" : null;
             case WAIT_PASSED, BOUND_PASSED -> field(command, "job") == null ? "job"
                     : field(command, "revision") == null ? "revision" : null;
+            case TIME_PASSED -> field(command, "instance") == null ? "instance"
+                    : field(command, "start") == null ? "start" : null;
             case GO_ON -> field(command, "instance") == null ? "instance"
                     : field(command, "revision") == null ? "revision" : null;
             case LOAD -> field(command, "files") == null || command.get("files").isEmpty() ? "workflow file" : null;
@@ -512,13 +527,14 @@ final class Decide {
             if (size > limits.command()) {
                 return made.refused(TOO_LARGE, "The command is over the command limit of " + limits.command() + " bytes");
             }
-            ObjectNode next = instance.next(made.position);
+            ObjectNode next = made.next(instance);
             switch (kind) {
                 case TAKE -> made.write(job.subject, bytes(job.next(made.position).put("state", "IN_PROCESSING")));
                 // Written again: the work bound runs from this decision.
                 case WORKING -> made.write(job.subject, bytes(job.next(made.position)));
                 case DONE -> {
                     Version version = steps.bound(instance.workflow(), instance.version());
+                    sameStep(instance, version);
                     Step at = version.at(instance.step());
                     Step then = version.after(instance.step());
                     if (then == null) throw new IllegalStateException("The step has no next step in its version");
@@ -534,10 +550,11 @@ final class Decide {
                         return made.refused("VAL_VARIABLE_MAP_TOO_LARGE", "The instance's data would be over the "
                                 + "instance limit of " + limits.instance() + " bytes");
                     }
+                    next.remove("time");
                     Moves moves = new Moves(made, found, steps, limits);
                     moves.track(instance.subject, next);
                     // The instance before its job, as it leaves its step; then it stands at the next one.
-                    made.write(instance.subject, bytes(next));
+                    made.instance(instance.subject, next);
                     made.write(job.subject, bytes(job.next(made.position).put("state", "DONE")));
                     moves.enter(next, version, then);
                 }
@@ -548,7 +565,9 @@ final class Decide {
                     if (asked != null && asked.canConvertToInt()) left = Math.min(left, asked.asInt());
                     if (left >= 1) {
                         // The workflow's wait, or the failure's when it is shorter; never a longer one.
-                        Duration wait = task(steps.bound(instance.workflow(), instance.version()), instance.step()).waitTime();
+                        Version version = steps.bound(instance.workflow(), instance.version());
+                        sameStep(instance, version);
+                        Duration wait = task(version, instance.step()).waitTime();
                         JsonNode shorter = field(command, "wait");
                         if (shorter != null && Duration.parse(shorter.asText()).compareTo(wait) < 0) {
                             wait = Duration.parse(shorter.asText());
@@ -566,6 +585,7 @@ final class Decide {
                 }
                 case ERROR -> {
                     Version version = steps.bound(instance.workflow(), instance.version());
+                    sameStep(instance, version);
                     Step at = task(version, instance.step());
                     ObjectNode error = JSON.createObjectNode().put("errorCode", command.get("errorCode").asText());
                     JsonNode detail = field(command, "errorDetail");
@@ -581,13 +601,14 @@ final class Decide {
                         ObjectNode with = JSON.createObjectNode();
                         with.setAll(data);
                         with.setAll(taken(at, result));
-                        ObjectNode incident = moves.thrown(next, with, error, error, job, unhandled(job.step()));
-                        if (incident == Moves.OVER) {
+                        Moves.Thrown thrown = moves.thrown(next, with, error, error, job, unhandled(job.step()));
+                        if (thrown.ownOverLimit()) {
                             return made.refused("VAL_VARIABLE_MAP_TOO_LARGE", "The instance's data would be over the "
                                     + "instance limit of " + limits.instance() + " bytes");
                         }
-                        if (incident != null) {
-                            incident(made, instance.subject, next, job.subject, job.next(made.position), incident);
+                        if (thrown.incident() != null) {
+                            incident(made, instance.subject, next, job.subject, job.next(made.position),
+                                    thrown.incident());
                         }
                         break;
                     }
@@ -605,8 +626,9 @@ final class Decide {
                         return made.refused("VAL_VARIABLE_MAP_TOO_LARGE", "The instance's data would be over the "
                                 + "instance limit of " + limits.instance() + " bytes");
                     }
+                    next.remove("time");
                     // The instance before its job, as it leaves its step along the event's path.
-                    made.write(instance.subject, bytes(next));
+                    made.instance(instance.subject, next);
                     ObjectNode caught = job.next(made.position).put("state", "ERROR_CAUGHT");
                     caught.set("error", error);
                     made.write(job.subject, bytes(caught));
@@ -733,6 +755,56 @@ final class Decide {
         return bytes(TextNode.valueOf(name)).length + 1L + bytes(item).length;
     }
 
+    /** What a step's times give: the time its instance carries, null when it has none, or the incident of one not usable. */
+    private record Times(ObjectNode first, ObjectNode incident) {
+    }
+
+    /**
+     * Works out the times of {@code step}, a timer event's own or a task's or a call's deadlines, in the order of the
+     * file: the one due first, and of equal ones the first; or the incident of the first that is not usable. A duration
+     * runs from the moment the decision is made at, which it asks for when it was not given it.
+     */
+    private static Times times(Made made, Step step, JsonNode data, Found found) {
+        List<Step.Deadline> times = step.what() == Step.What.TIMER
+                ? List.of(new Step.Deadline(step.id(), step.time(), step.next())) : step.deadlines();
+        String event = null;
+        Instant due = null;
+        for (Step.Deadline each : times) {
+            if (each.time().place() == TimerTime.Place.DURATION && found.moment() == null) {
+                throw new More(Needs.theMoment());
+            }
+            switch (each.time().from(found.moment(), name -> value(data.get(name)))) {
+                case NoValue none -> {
+                    return new Times(null, notUsable(each.event(), each.time(), none));
+                }
+                case TimerTime.At at -> {
+                    if (due != null && !at.instant().isBefore(due)) continue;
+                    event = each.event();
+                    due = at.instant();
+                }
+            }
+        }
+        return new Times(due == null ? null : JSON.createObjectNode().put("event", event).put("due", due.toString())
+                .put("start", made.position), null);
+    }
+
+    private static ObjectNode notUsable(String event, TimerTime time, NoValue none) {
+        ObjectNode incident = JSON.createObjectNode().put("code", "BUS_TIMER_NO_VALUE")
+                .put("reason", "The timer event " + event + " gave no usable time; "
+                        + (time.expression() ? "its expression " : "it ") + none.what()).put("timer", event);
+        return time.expression() ? incident.put("expression", time.text()) : incident;
+    }
+
+    /** An instance's time is of its step in its version: the timer event it stands at, or a deadline of the step. */
+    private static void sameStep(Instance instance, Version version) {
+        if (instance.time() == null) return;
+        Step at = version.at(instance.step());
+        String event = instance.time().get("event").asText();
+        boolean has = at != null && (at.what() == Step.What.TIMER ? at.id().equals(event)
+                : at.deadlines().stream().anyMatch(deadline -> deadline.event().equals(event)));
+        if (!has) throw new IllegalStateException("The instance's time is of an event its step does not have");
+    }
+
     private static ObjectNode noValue(String kind, Step.Parameter parameter, Step task, NoValue none) {
         return JSON.createObjectNode().put("code", "BUS_PARAMETER_NO_VALUE")
                 .put("reason", "The " + kind + " " + parameter.name() + " of step " + task.id() + " gave no value: it "
@@ -809,7 +881,7 @@ final class Decide {
         made.raise(incident.get("code").asText(), Instance.id(subject), next.get("workflow").asText(),
                 job.get("type").asText());
         next.set("incident", incident.deepCopy().put("job", job.get("id").asText()));
-        made.write(subject, bytes(next));
+        made.instance(subject, next);
         job.put("state", "INCIDENT").set("incident", incident);
         made.write(jobSubject, bytes(job));
     }
@@ -906,15 +978,18 @@ final class Decide {
             // names no step, has its open job as its step's: a cancel of it Cancels that job.
             Job stepJob = job != null && job.open() && (instance.step() == null || job.step().equals(instance.step()))
                     ? job : null;
-            ObjectNode next = instance.next(made.position);
+            ObjectNode next = made.next(instance);
             switch (kind) {
                 case RETRY -> {
                     Version version = steps.bound(instance.workflow(), instance.version());
+                    sameStep(instance, version);
                     Step at = version.at(instance.step());
                     next.remove("incident");
-                    if (at != null && at.what() != Step.What.TASK) {
+                    boolean noJob = stepJob == null && instance.hasTimerIncident();
+                    if (at != null && (at.what() != Step.What.TASK || noJob)) {
                         // The call starts again, with the version it asks for, as a new called instance; a gateway's
-                        // conditions are worked out again, on the instance's data.
+                        // conditions, or a timer event's time, are worked out again, on the instance's data; and a task whose
+                        // deadline was not usable when the instance reached it is issued its job.
                         Moves moves = new Moves(made, found, steps, limits);
                         moves.track(instance.subject, next);
                         moves.enter(next, version, at);
@@ -927,7 +1002,7 @@ final class Decide {
                     Step task = task(version, instance.step());
                     ObjectNode waiting = stepJob.next(made.position);
                     waiting.remove("incident");
-                    if (instance.hasInputIncident()) {
+                    if (instance.hasInputIncident() || instance.hasTimerIncident()) {
                         // The job's inputs, which gave it no data to wait with, are worked out again.
                         Worked worked = inputs(version, task, next.get("data"), limits);
                         waiting.set("data", worked.items());
@@ -935,36 +1010,53 @@ final class Decide {
                             incident(made, instance.subject, next, stepJob.subject, waiting, worked.incident());
                             break;
                         }
+                        // The step has not started: its deadlines are worked out on what its inputs gave.
+                        Times times = times(made, task, worked.items(), found);
+                        if (times.incident() != null) {
+                            incident(made, instance.subject, next, stepJob.subject, waiting, times.incident());
+                            break;
+                        }
+                        if (times.first() != null) next.set("time", times.first());
                     }
-                    made.write(instance.subject, bytes(next));
+                    made.instance(instance.subject, next);
                     made.write(stepJob.subject, bytes(waiting.put("state", "WAITING").put("try", stepJob.tryNumber() + 1)
                             .put("triesLeft", task.tries())));
                 }
-                case RESTRICT -> made.write(instance.subject, bytes(next.put("state", "RESTRICTED")));
+                case RESTRICT -> made.instance(instance.subject, next.put("state", "RESTRICTED"));
                 case LIFT -> {
-                    made.write(instance.subject, bytes(next.put("state", "ACTIVE")));
+                    if (instance.timeHasCome()) {
+                        // What the time would have done had the instance been Active when it came.
+                        Version version = steps.bound(instance.workflow(), instance.version());
+                        sameStep(instance, version);
+                        Moves moves = new Moves(made, found, steps, limits);
+                        moves.track(instance.subject, next.put("state", "ACTIVE"));
+                        moves.come(next, version, stepJob);
+                        break;
+                    }
+                    made.instance(instance.subject, next.put("state", "ACTIVE"));
                     if (stepJob != null && (stepJob.state().equals("WAITING") || stepJob.state().equals("IN_PROCESSING"))) {
                         made.write(stepJob.subject, bytes(stepJob.next(made.position).put("state", "WAITING")));
                     }
                     Version version = steps.version(instance.workflow(), instance.version());
+                    if (version != null) sameStep(instance, version);
                     Step at = version == null ? null : version.at(instance.step());
-                    Step.Catch event = version == null || at != null || instance.hasIncident() ? null
-                            : version.event(instance.step());
+                    Step after = version == null || at != null || instance.hasIncident() ? null
+                            : version.afterEvent(instance.step());
                     if (at != null && at.what() == Step.What.CALL) {
                         Moves moves = new Moves(made, found, steps, limits);
                         moves.track(instance.subject, next);
                         moves.lift(next, at);
-                    } else if (event != null) {
-                        // An error event that caught while the instance was restricted before its go on: the instance
-                        // moves on along the event's path now.
+                    } else if (after != null) {
+                        // An error event that caught, or a deadline that ended its call, with the instance restricted
+                        // before its go on: the instance moves on along the event's path now.
                         Moves moves = new Moves(made, found, steps, limits);
                         moves.track(instance.subject, next);
-                        moves.along(next, version, event);
+                        moves.along(next, version, after);
                     }
                 }
                 case CANCEL -> {
-                    made.write(instance.subject, bytes(next.put("state", "TERMINATED")));
-                    if (stepJob != null) made.write(stepJob.subject, bytes(stepJob.next(made.position).put("state", "CANCELLED")));
+                    made.instance(instance.subject, next.put("state", "TERMINATED"));
+                    if (stepJob != null) made.write(stepJob.subject, bytes(stepJob.cancelled(made.position)));
                     // The unended instances it called, at any depth, end with it.
                     if (instance.calledInstance() != null) endBelow(made, id, instance.calledInstance(), found);
                 }
@@ -981,11 +1073,66 @@ final class Decide {
     }
 
     /**
+     * A step's time has come: decided only while the instance is still at the start of the step the command names. An
+     * Active instance leaves the step along the timer event's path; a Restricted one keeps its step and notes that the
+     * time has come, for its lift to decide by.
+     */
+    private static Decision timePassed(Made made, JsonNode command, int size, Decision.Limits limits, Found found,
+                                       Steps steps) {
+        // 4. The instance it names is known.
+        if (!Forms.ofPart(command.get("instance").asText(), made.part) || found.instance() == null) {
+            return made.refused(NOT_FOUND, "The instance is not known");
+        }
+        Instance instance = Instance.read(found.instance().subject(), found.instance().data());
+        if (instance == null) {
+            return faulted(made, found.instance().subject(), null, "The engine could not read the instance's record");
+        }
+        try {
+            // 9. The instance is still at that start of the step, whose time has not come before.
+            String state = instance.state();
+            if (!state.equals("ACTIVE") && !state.equals("RESTRICTED")) {
+                return made.refused(INVALID_STATE, "The instance is " + named(state));
+            }
+            if (instance.time() == null || instance.time().get("start").asLong() != command.get("start").asLong()) {
+                return made.refused(INVALID_STATE, "The instance has left that start of the step");
+            }
+            if (instance.timeHasCome()) return made.refused(INVALID_STATE, "The time has come already");
+            // 10. The command is within the command limit.
+            if (size > limits.command()) {
+                return made.refused(TOO_LARGE, "The command is over the command limit of " + limits.command() + " bytes");
+            }
+            Version version = steps.bound(instance.workflow(), instance.version());
+            sameStep(instance, version);
+            Job job = found.job() == null ? null : Job.read(found.job().subject(), found.job().data());
+            if (found.job() != null && job == null) {
+                return faulted(made, instance.subject, instance, "The engine could not read the record of the "
+                        + "instance's job");
+            }
+            ObjectNode next = made.next(instance);
+            if (state.equals("RESTRICTED")) {
+                ((ObjectNode) next.get("time")).put("come", true);
+                made.instance(instance.subject, next);
+            } else {
+                Moves moves = new Moves(made, found, steps, limits);
+                moves.track(instance.subject, next);
+                moves.come(next, version, job != null && job.open() && job.step().equals(instance.step()) ? job : null);
+            }
+            return made.carriedOut(outcome -> {
+            });
+        } catch (More more) {
+            return Decision.needing(more.needs);
+        } catch (RuntimeException e) {
+            return faulted(made, instance.subject, instance, "The engine met an error it did not foresee while "
+                    + "deciding for the instance");
+        }
+    }
+
+    /**
      * A go on: what the decision it names by its revision did not do, taken up at the instance it names, unless a later
      * decision changed that instance. An Active instance at a call with no
      * incident makes the call when none was made, and moves on from it when the call has ended, whose results the
-     * decision that ended it gave it; an Active instance at an error event that caught moves on along the event's
-     * path; a cancel's go on ends the rest of the chain.
+     * decision that ended it gave it; an Active instance at an error event that caught, or at the deadline that ended
+     * its call, moves on along the event's path; a go on of a cancel or a deadline ends the rest of the chain.
      */
     private static Decision goOn(Made made, JsonNode command, int size, Decision.Limits limits, Found found,
                                  Steps steps) {
@@ -1008,18 +1155,19 @@ final class Decide {
                 return made.refused(TOO_LARGE, "The command is over the command limit of " + limits.command() + " bytes");
             }
             Moves moves = new Moves(made, found, steps, limits);
-            ObjectNode next = instance.next(made.position);
+            ObjectNode next = made.next(instance);
             moves.track(instance.subject, next);
             if (!instance.state().equals("ACTIVE")) {
                 return made.refused(INVALID_STATE, "The instance is " + named(instance.state()));
             }
             Version version = steps.version(instance.workflow(), instance.version());
             if (version == null) throw new IllegalStateException("The instance's version is not known");
+            sameStep(instance, version);
             Step at = version.at(instance.step());
-            Step.Catch event = at != null || instance.hasIncident() ? null : version.event(instance.step());
-            if (event != null) {
-                // An error event that caught: the instance moves on along the event's path.
-                moves.along(next, version, event);
+            Step after = at != null || instance.hasIncident() ? null : version.afterEvent(instance.step());
+            if (after != null) {
+                // An error event that caught, or a deadline that ended its call: on along the event's path.
+                moves.along(next, version, after);
                 return made.carriedOut(outcome -> {
                 });
             }
@@ -1044,8 +1192,8 @@ final class Decide {
     }
 
     /**
-     * A cancel's go on: ends the rest of the chain its cancel left, from the first instance that cancel did not end.
-     * It reads no finished instance: the one it names, the last the cancel
+     * The go on of a cancel or of a call's deadline: ends the rest of the chain that decision left, from the first
+     * instance it did not end. It reads no finished instance: the one it names, the last that decision
      * ended, is Terminated, which no later decision changes and an outside service may have removed.
      */
     private static Decision goOnBelow(Made made, JsonNode command, int size, Decision.Limits limits, Found found) {
@@ -1076,7 +1224,7 @@ final class Decide {
     }
 
     /**
-     * Ends a cancelled chain from {@code first}, an instance that {@code above} called, which this decision or an
+     * Ends a chain that a cancel or a call's deadline ends, from {@code first}, an instance that {@code above} called, which this decision or an
      * earlier one ended: each unended one Terminated, as an Active one, and its open job Cancelled, as many
      * as one atomic batch holds with the outcome and the head; past it, a go on that names the last one ended
      * and the first left ends the rest. The chain ends at an instance that has ended or is not there.
@@ -1089,15 +1237,19 @@ final class Decide {
         for (Found.Below below : found.below()) {
             Instance called = Instance.read(below.instance().subject(), below.instance().data());
             if (called != null && called.ended()) break;
-            Job job = called == null || below.job() == null ? null : Job.read(below.job().subject(), below.job().data());
-            Job open = job != null && job.open() && job.step().equals(called.step()) ? job : null;
-            if (made.count() + (open == null ? 1 : 2) + 2 > Decision.BATCH_RECORDS) {
+            Job job = below.job() == null ? null : Job.read(below.job().subject(), below.job().data());
+            // As at a cancel's own instance: one whose record cannot be read, or that is Faulted from such a record,
+            // names no step, and has its open job as its step's.
+            Job open = job != null && job.open()
+                    && (called == null || called.step() == null || job.step().equals(called.step())) ? job : null;
+            int writes = 1 + (open == null ? 0 : 1) + (called == null || called.time() == null ? 0 : 1);
+            if (made.count() + writes + 2 > Decision.BATCH_RECORDS) {
                 made.goOn(last, Instance.id(below.instance().subject()));
                 return any;
             }
-            ObjectNode node = called == null ? Instance.unreadable(below.instance().subject()) : called.next(made.position);
-            made.write(below.instance().subject(), bytes(node.put("state", "TERMINATED").put("revision", made.position)));
-            if (open != null) made.write(open.subject, bytes(open.next(made.position).put("state", "CANCELLED")));
+            ObjectNode node = called == null ? Instance.unreadable(below.instance().subject()) : made.next(called);
+            made.instance(below.instance().subject(), node.put("state", "TERMINATED").put("revision", made.position));
+            if (open != null) made.write(open.subject, bytes(open.cancelled(made.position)));
             any = true;
             // An instance whose record cannot be read names no instance it called.
             if (called == null) break;
@@ -1113,10 +1265,10 @@ final class Decide {
     private static Decision faulted(Made made, String subject, Instance instance, String reason) {
         made.clear();
         made.raise(UNFORESEEN, Instance.id(subject), Instance.workflow(subject), null);
-        ObjectNode node = instance == null ? Instance.unreadable(subject) : instance.next(made.position);
+        ObjectNode node = instance == null ? Instance.unreadable(subject) : made.next(instance);
         node.put("state", "FAULTED").put("revision", made.position);
         node.putObject("fault").put("code", UNFORESEEN).put("reason", reason);
-        made.write(subject, bytes(node));
+        made.instance(subject, node);
         return made.refusedWriting(UNFORESEEN, reason + "; the instance is Faulted");
     }
 
@@ -1131,7 +1283,7 @@ final class Decide {
         String reason = "The broker refused the records of the decision for good because of one of them";
         Kind kind = channel.kind();
         if (kind == Kind.GO_ON && found.instance() == null && !found.below().isEmpty()) {
-            // A cancel's go on decides for the first instance of the chain it ends.
+            // The go on of a cancel or a deadline decides for the first instance of the chain it ends.
             Found.Read first = found.below().get(0).instance();
             return faulted(made, first.subject(), Instance.read(first.subject(), first.data()), reason);
         }
@@ -1179,8 +1331,19 @@ final class Decide {
         /** The most call steps an error is asked at above the instance it arose in. */
         private static final int CALLS_ASKED = 64;
 
-        /** What {@link #thrown} gives when the catch would take the error's own instance over the instance limit. */
-        static final ObjectNode OVER = JSON.createObjectNode();
+        /**
+         * What {@link #thrown} decided, one of three: the catch is made, with neither component; the catch would take
+         * a business error's own instance over the instance limit, with nothing written; or the incident of the place
+         * the error arose, with nothing written.
+         */
+        private record Thrown(boolean ownOverLimit, ObjectNode incident) {
+            private static final Thrown CAUGHT = new Thrown(false, null);
+            private static final Thrown OWN_INSTANCE_OVER_LIMIT = new Thrown(true, null);
+
+            private static Thrown incident(ObjectNode incident) {
+                return new Thrown(false, incident);
+            }
+        }
 
         /** A calling instance an error is asked at, as the decision holds it, and the call step it stands at. */
         private record Above(ObjectNode node, Step call) {
@@ -1213,7 +1376,7 @@ final class Decide {
         }
 
         private void write(ObjectNode node) {
-            made.write(subjects.get(node.get("id").asText()), bytes(node));
+            made.instance(subjects.get(node.get("id").asText()), node);
         }
 
         /** The instance {@code id} as the decision leaves it, or as read; null when it is not found. */
@@ -1225,7 +1388,7 @@ final class Decide {
             if (read == null) return null;
             Instance instance = Instance.read(read.subject(), read.data());
             if (instance == null) throw new IllegalStateException("The record of an instance in the call cannot be read");
-            ObjectNode next = instance.next(made.position);
+            ObjectNode next = made.next(instance);
             track(instance.subject, next);
             return next;
         }
@@ -1276,6 +1439,10 @@ final class Decide {
                     issue(node, version, at);
                 }
                 case CALL -> call(node, at);
+                case TIMER -> {
+                    node.put("step", at.id());
+                    if (timed(node, at, node.get("data"))) write(node);
+                }
                 case END -> {
                     node.put("step", at.id());
                     if (at.error() == null) {
@@ -1290,7 +1457,7 @@ final class Decide {
                     ObjectNode error = kept.deepCopy();
                     if (at.error().detail() != null) error.put("errorDetail", at.error().detail());
                     ObjectNode incident = thrown(node, (ObjectNode) node.get("data"), error, kept, null,
-                            "The error end event " + at.id() + " gave an error that no error event catches");
+                            "The error end event " + at.id() + " gave an error that no error event catches").incident();
                     if (incident != null) incident(node, incident);
                 }
                 default -> throw new IllegalStateException("The instance stands at no step it can wait at");
@@ -1351,6 +1518,7 @@ final class Decide {
                 Decide.incident(made, subjects.get(instance), node, subject, job, worked.incident());
                 return;
             }
+            if (!timed(node, task, job.get("data"))) return;
             write(node);
             made.write(subject, bytes(job));
             made.issued(task.type());
@@ -1385,6 +1553,8 @@ final class Decide {
                         + "the called instance over the instance limit of " + limits.instance() + " bytes");
                 return;
             }
+            // A call made again within its step keeps the time the step started with.
+            if (!node.has("time") && !timed(node, step, node.get("data"))) return;
             String calledId = newInstance();
             Step first = version.first();
             ObjectNode called = JSON.createObjectNode().put("kind", "instance").put("id", calledId)
@@ -1399,12 +1569,12 @@ final class Decide {
         }
 
         /**
-         * The instance moves on along the path of {@code event}, the error event of a call that caught, at which it
-         * stands: this decision's one calling instance moved on.
+         * The instance moves on to {@code after}, where the path of the event it stands at leads: an error event that
+         * caught on its call, or the deadline that ended it. It is this decision's one calling instance moved on.
          */
-        void along(ObjectNode node, Version version, Step.Catch event) {
+        void along(ObjectNode node, Version version, Step after) {
             caller = false;
-            enter(node, version, version.at(event.to()));
+            enter(node, version, after);
         }
 
         /** The calling instance {@code id} of an error's search: asked for with its version when not held. */
@@ -1416,8 +1586,8 @@ final class Decide {
         /**
          * Asks an error of {@code code} at the call steps above {@code lowest}, the instance it arose in, one after
          * another: the call step that called it, then the one that called that instance, and so on, up to the first
-         * whose event catches, to a calling instance that is not asked — not Active, not there, or past the most call
-         * steps asked — or to an instance no other called.
+         * whose event catches, to a calling instance that is not asked — not Active, not there, no longer at the call, or
+         * past the most call steps asked — or to an instance no other called.
          */
         private Asked ask(ObjectNode lowest, String code) {
             List<Above> above = new ArrayList<>();
@@ -1431,6 +1601,10 @@ final class Decide {
                 if (node == null) return new Asked(above, null, id, "is not there");
                 String state = node.get("state").asText();
                 if (!state.equals("ACTIVE")) return new Asked(above, null, id, "is " + named(state));
+                // A deadline ended that call: the rest of the chain below it is still to end.
+                if (!below.get("id").asText().equals(node.path("calledInstance").asText(null))) {
+                    return new Asked(above, null, id, "has left the call");
+                }
                 Version version = version(node.get("workflow").asText(), node.get("version").asLong());
                 Step at = version.at(node.get("step").asText());
                 if (at == null || at.what() != Step.What.CALL) {
@@ -1458,19 +1632,19 @@ final class Decide {
          * @param kept  what an incident keeps of the error
          * @param job   a business error's job, or null for an error end event
          * @param none  the reason's words when no event catches
-         * @return null when the catch is made; {@link #OVER} when a business error's own instance would be over the
-         * instance limit; otherwise the incident of the place the error arose, with nothing written
+         * @return the catch made; a business error's own instance over the instance limit; or the incident of the
+         * place the error arose, with nothing written
          */
-        ObjectNode thrown(ObjectNode lowest, ObjectNode data, ObjectNode error, ObjectNode kept, Job job, String none) {
+        Thrown thrown(ObjectNode lowest, ObjectNode data, ObjectNode error, ObjectNode kept, Job job, String none) {
             Asked asked = ask(lowest, error.get("errorCode").asText());
             if (asked.event() == null) {
                 ObjectNode incident = JSON.createObjectNode().put("code", "BUS_UNHANDLED_BPMN_ERROR")
                         .put("reason", none + (asked.notAsked() == null ? "" : notAsked(asked.notAsked(), asked.why())));
                 incident.setAll(kept);
                 if (asked.notAsked() != null) incident.put("notAsked", asked.notAsked());
-                return incident;
+                return Thrown.incident(incident);
             }
-            if (job != null && over(data, limits.instance())) return OVER;
+            if (job != null && over(data, limits.instance())) return Thrown.OWN_INSTANCE_OVER_LIMIT;
             // Each instance above as the catch would leave it: its call's copies from the instance below as it would
             // then be, and in the catching one the code and the detail. The same items, never copied.
             List<ObjectNode> written = new ArrayList<>();
@@ -1486,7 +1660,7 @@ final class Decide {
                                     + " would take an instance above the one the error arose in over the instance "
                                     + "limit of " + limits.instance() + " bytes");
                     incident.setAll(kept);
-                    return incident;
+                    return Thrown.incident(incident);
                 }
                 written.add(into);
                 from = into;
@@ -1508,10 +1682,11 @@ final class Decide {
                 }
                 node.put("step", asked.event().event());
                 node.remove("calledInstance");
+                node.remove("time");
                 write(node);
                 made.goOn(node.get("id").asText());
             }
-            return null;
+            return Thrown.CAUGHT;
         }
 
         /**
@@ -1530,6 +1705,49 @@ final class Decide {
             ObjectNode end = node(called);
             if (end != null && !end.get("state").asText().equals("COMPLETE")) return;
             moveOn(node, version(node.get("workflow").asText(), node.get("version").asLong()), at);
+        }
+
+        /**
+         * The time the instance carries has come: it leaves its step along the timer event's path, its data as it was;
+         * the {@code job} of a task is Cancelled, whatever its state, and the step's incident is gone. At a call the
+         * instances below end as a cancel ends them, and the instance stands at the deadline's event until its go on
+         * moves it.
+         */
+        void come(ObjectNode node, Version version, Job job) {
+            Step at = version.at(node.get("step").asText());
+            String event = node.get("time").get("event").asText();
+            node.remove("time");
+            node.remove("incident");
+            if (at.what() == Step.What.CALL) {
+                String called = node.path("calledInstance").asText(null);
+                node.remove("calledInstance");
+                write(node.put("step", event));
+                String id = node.get("id").asText();
+                made.goOn(id);
+                if (called != null) endBelow(made, id, called, found);
+                return;
+            }
+            if (at.what() == Step.What.TASK) {
+                if (job == null) throw new IllegalStateException("The step's time runs and it has no open job");
+                // The instance before its job, as it leaves its step; then it stands at the next one.
+                write(node);
+                made.write(job.subject, bytes(job.cancelled(made.position)));
+            }
+            enter(node, version, at.what() == Step.What.TIMER ? version.after(at.id()) : version.afterEvent(event));
+        }
+
+        /**
+         * Starts the times of {@code step}, on {@code data}: the instance carries the one that is due first, or, when
+         * one is not usable, is Incident at the step, and this is false.
+         */
+        private boolean timed(ObjectNode node, Step step, JsonNode data) {
+            Times times = times(made, step, data, found);
+            if (times.incident() != null) {
+                incident(node, times.incident());
+                return false;
+            }
+            if (times.first() != null) node.set("time", times.first());
+            return true;
         }
 
         /** The incident of a call step or a gateway, which has no job: the instance waits at it until a retry. */
@@ -1587,6 +1805,7 @@ final class Decide {
                 return;
             }
             node.set("data", data);
+            node.remove("time");
             if (state.equals("RESTRICTED")) {
                 write(node);
                 return;
@@ -1619,9 +1838,13 @@ final class Decide {
         private final Head head;
         private final long largest;
         private final List<Record> entities = new ArrayList<>();
+        /** The time each instance the decision took carried when it was read, by the subject of its record. */
+        private final Map<String, JsonNode> read = new HashMap<>();
+        /** The time records the decision writes, by their subjects, after its entities. */
+        private final Map<String, Record> times = new LinkedHashMap<>();
         private final List<Decision.Raised> raised = new ArrayList<>();
         private final List<String> issued = new ArrayList<>();
-        private Decision.GoOn goOn;
+        private final List<Decision.GoOn> goOns = new ArrayList<>();
         private String code;
 
         Made(int part, long position, String sender, Head head, Decision.Limits limits) {
@@ -1643,26 +1866,60 @@ final class Decide {
             entities.add(new Record(subject, record));
         }
 
+        /** A copy of an instance as it was read, for the decision to change and write. */
+        ObjectNode next(Instance instance) {
+            if (instance.time() != null) read.put(instance.subject, instance.time());
+            return instance.next(position);
+        }
+
+        /**
+         * Writes an instance, and the time records that follow from it: the start it was read with has ended when the
+         * instance no longer carries it, and one it carries that it was not read with runs. An instance that has ended
+         * carries no time.
+         */
+        void instance(String subject, ObjectNode node) {
+            String state = node.get("state").asText();
+            if (state.equals("COMPLETE") || state.equals("TERMINATED")) node.remove("time");
+            write(subject, bytes(node));
+            String id = Instance.id(subject);
+            JsonNode was = read.get(subject);
+            JsonNode is = node.get("time");
+            boolean same = was != null && is != null && was.get("start").asLong() == is.get("start").asLong();
+            // Written before by this decision, the instance may carry another time now.
+            if (was != null) times.remove(TimeRecord.subject(part, id, was.get("start").asLong()));
+            times.remove(TimeRecord.subject(part, id, position));
+            if (same) return;
+            if (was != null) time(TimeRecord.of(part, id, was, false));
+            if (is != null) time(TimeRecord.of(part, id, is, true));
+        }
+
+        private void time(Record record) {
+            times.put(record.subject(), record);
+        }
+
         /** Asks for what the decision does not do, taken up at {@code instance} as this decision leaves it. */
         void goOn(String instance) {
             goOn(instance, null);
         }
 
         /**
-         * Asks for what the decision does not do: at {@code instance} as this decision leaves it, or, for a cancel,
-         * from
-         * {@code below}, the first instance it did not end, which {@code instance}, the last it ended, called.
+         * Asks for what the decision does not do: at {@code instance} as this decision leaves it, or, for a cancel or a
+         * call's deadline, from {@code below}, the first instance it did not end, which {@code instance}, the last it ended, called.
          */
         void goOn(String instance, String below) {
-            if (goOn != null) throw new IllegalStateException("A decision gives one go on");
-            goOn = new Decision.GoOn(instance, position, below);
+            // One; and a second only for the rest of the chain that the deadline of a call ends.
+            if (goOns.size() > 1 || !goOns.isEmpty() && below == null) {
+                throw new IllegalStateException("A decision gives one go on, and a second only for the rest of a chain");
+            }
+            goOns.add(new Decision.GoOn(instance, position, below));
         }
 
         void clear() {
             entities.clear();
+            times.clear();
             raised.clear();
             issued.clear();
-            goOn = null;
+            goOns.clear();
         }
 
         /** A job of {@code type} the decision issues, for the issued counter. */
@@ -1677,7 +1934,7 @@ final class Decide {
 
         /** How many records the decision writes beside its outcome and the head. */
         int count() {
-            return entities.size();
+            return entities.size() + times.size();
         }
 
         /** Refused: the command changes nothing, and only its outcome and the head are written. */
@@ -1744,6 +2001,7 @@ final class Decide {
         private Decision decision(byte[] outcome, String result) {
             Head next = head.decided(position);
             List<Record> records = new ArrayList<>(entities);
+            records.addAll(times.values());
             records.add(new Record("rec." + part + ".out." + sender + "." + position, outcome));
             records.add(new Record("rec." + part + ".head", next.json()));
             // Each job the decision makes Waiting goes to its type's channel once the decision is stored.
@@ -1753,7 +2011,7 @@ final class Decide {
                 Job job = Job.read(entity.subject(), entity.data());
                 if (job != null && job.state().equals("WAITING")) messages.add(JobMessage.of(part, job, entity.data()));
             }
-            return new Decision(List.copyOf(records), next, result, List.copyOf(messages), goOn, null, code,
+            return new Decision(List.copyOf(records), next, result, List.copyOf(messages), List.copyOf(goOns), null, code,
                     List.copyOf(raised), List.copyOf(issued));
         }
     }

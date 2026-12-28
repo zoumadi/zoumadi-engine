@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -131,13 +132,14 @@ class OperatorCommandTest {
                 assertEquals(example.path("payload").path("data"), JSON.readTree(instance.data()));
                 assertEquals("ORD-2026-000123", instance.correlationKey());
                 assertNull(instance.incident());
+                assertNull(instance.time(), "a step with no time");
             }
             if ("calling and called".equals(example.path("name").asText())) {
                 assertEquals("3-17-1", instance.callingInstance());
             }
         }
         assertEquals(new Instance.Incident("BUS_RETRIES_EXHAUSTED", "The failure spent the last try of step CheckCredit",
-                "3-17-1-17", "The credit service did not answer", null, null, null, null, null, null, null),
+                "3-17-1-17", "The credit service did not answer", null, null, null, null, null, null, null, null),
                 atIncident.incident());
         assertEquals("SYS_FOLD_UNPROCESSABLE", faulted.fault().code());
         assertEquals("FAULTED", faulted.state());
@@ -156,7 +158,7 @@ class OperatorCommandTest {
         for (String[] c : causes) {
             byte[] read = (record + c[0] + "}}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
             Instance instance = Instance.read(read);
-            assertEquals(new Instance.Incident("C", "r", c[1], null, null, null, c[2], c[3], c[4], c[5], null),
+            assertEquals(new Instance.Incident("C", "r", c[1], null, null, null, c[2], c[3], c[4], c[5], null, null),
                     instance.incident());
             assertEquals("{\"none\":{\"type\":\"Null\",\"value\":null}}", instance.data());
         }
@@ -170,11 +172,41 @@ class OperatorCommandTest {
         Instance stopped = Instance.read((record + ",\"notAsked\":\"3-17-1\"}}")
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         assertEquals(new Instance.Incident("BUS_UNHANDLED_BPMN_ERROR", "r", null, null, "LOST", null, null, null, null,
-                null, "3-17-1"), stopped.incident());
+                null, "3-17-1", null), stopped.incident());
         assertEquals("3-17-1", stopped.incident().notAsked());
         // An incident whose search asked every instance above names none.
         assertNull(Instance.read((record + "}}").getBytes(java.nio.charset.StandardCharsets.UTF_8)).incident()
                 .notAsked());
+    }
+
+    @Test
+    void anInstanceWhoseStepHasATimeGivesItsTimerEventItsDueMomentAndWhetherItCameDuringARestriction() {
+        String record = "{\"kind\":\"instance\",\"id\":\"3-17-1\",\"workflow\":\"orders\",\"version\":2,\"step\":\"Check\","
+                + "\"state\":\"RESTRICTED\",\"revision\":19,\"data\":{},\"time\":{\"event\":\"TooLate\","
+                + "\"due\":\"2027-03-01T13:00:00.5Z\",\"start\":17";
+        Instant due = Instant.parse("2027-03-01T13:00:00.500Z");
+        assertEquals(new Instance.Time("TooLate", due, false), read(record + "}}").time());
+        assertEquals(new Instance.Time("TooLate", due, true), read(record + ",\"come\":true}}").time());
+        // The earliest moment the engine writes: what a duration far below zero leads to.
+        assertEquals(java.time.LocalDateTime.MIN.toInstant(java.time.ZoneOffset.UTC), read(record.replace(
+                "2027-03-01T13:00:00.5Z", "-999999999-01-01T00:00:00Z") + "}}").time().due());
+    }
+
+    @Test
+    void anIncidentOfATimeThatIsNotUsableNamesItsTimerEventAndItsExpression() {
+        String record = "{\"kind\":\"instance\",\"id\":\"3-17-1\",\"workflow\":\"orders\",\"version\":2,\"step\":\"Pause\","
+                + "\"state\":\"ACTIVE\",\"revision\":17,\"data\":{},\"incident\":{\"code\":\"BUS_TIMER_NO_VALUE\","
+                + "\"reason\":\"r\",\"timer\":\"Pause\"";
+        Instance.Incident incident = read(record + ",\"expression\":\"${due}\"}}").incident();
+        assertEquals(new Instance.Incident("BUS_TIMER_NO_VALUE", "r", null, null, null, null, null, null, null, "${due}",
+                null, "Pause"), incident);
+        assertEquals("Pause", incident.timer());
+        // A constant that leads past the last time carries no expression.
+        assertNull(read(record + "}}").incident().expression());
+    }
+
+    private static Instance read(String record) {
+        return Instance.read(record.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     private static byte[] headers(Request request) throws Exception {

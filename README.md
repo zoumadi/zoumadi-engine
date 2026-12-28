@@ -7,12 +7,12 @@ callers and operators are programs of their own that send commands through the b
 libraries. The engine reads Camunda 7 BPMN with the CIBSeven model library and runs it unmodified, within the subset
 it supports.
 
-This is a pre-release, 0.4.0. The engine runs workflows of external service tasks (`camunda:type="external"` with a
+This is a pre-release, 0.5.0. The engine runs workflows of external service tasks (`camunda:type="external"` with a
 `camunda:topic`), with their input and output parameters, call activities, exclusive gateways, whose conditions
-choose a path, and the paths of errors, error events on a service task or a call and error end events, from the start
-event to an end event; a workflow file with anything else is refused when it is loaded,
-naming the element and what to change. No Maven artifact or container image is published: build them from this
-repository.
+choose a path, the paths of errors, error events on a service task or a call and error end events, and timers, timer
+events in a path and deadlines on a service task or a call, from the start event to an end event; a workflow file with
+anything else is refused when it is loaded, naming the element and what to change. No Maven artifact or container
+image is published: build them from this repository.
 
 See [the architecture overview](docs/ARCHITECTURE_OVERVIEW.md) for how the engine, the broker and the libraries work
 together, and [the wire contract](docs/03_architecture/api/asyncapi.yaml) for every command and record on the broker.
@@ -49,14 +49,15 @@ in the same commit. Applications build and install the libraries locally (`mvn i
 The image is one NATS server and the engine program beside it, which start and stop together:
 
 ```sh
-make package image IMAGE=zoumadi:0.4.0
+make package image IMAGE=zoumadi:0.5.0
 ```
 
 Built from a fresh clone of a commit, on Docker's containerd image store and with Maven run by the same JDK release,
-the image is the same however often it is built: its bases are named by digest, the engine names the commit it was
-built from (`COMMIT`), and the files it copies and makes carry one time (`SOURCE_DATE_EPOCH`). Both default to the
-clone's own commit and its time. A release's image is built with the values its changelog entry names, and then has
-the digest the entry gives, the image's id as `docker image inspect -f '{{.Id}}' zoumadi:<release>` prints it:
+which a release's changelog entry names from 0.5.0 on, the image is the same however often it is built: its bases are
+named by digest, the engine names the commit it was built from (`COMMIT`), and the files it copies and makes carry one
+time (`SOURCE_DATE_EPOCH`). Both default to the clone's own commit and its time. A release's image is built with the
+values its changelog entry names, and then has the digest the entry gives, the image's id as `docker image inspect -f
+'{{.Id}}' zoumadi:<release>` prints it:
 
 ```sh
 make package image COMMIT=<commit> SOURCE_DATE_EPOCH=<time> IMAGE=zoumadi:<release>

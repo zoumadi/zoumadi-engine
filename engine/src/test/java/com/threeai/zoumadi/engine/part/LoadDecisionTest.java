@@ -300,6 +300,33 @@ class LoadDecisionTest {
         assertEquals(new Step.EndError("ORDER_LOST", "The order is lost"), read.at("Lost").error());
     }
 
+    @Test
+    void aVersionKeepsItsTimerEventsAndDeadlinesInTheirForm() throws Exception {
+        String file = "<bpmn:definitions xmlns:bpmn=\"http://www.omg.org/spec/BPMN/20100524/MODEL\" "
+                + "xmlns:camunda=\"http://camunda.org/schema/1.0/bpmn\" targetNamespace=\"urn:test\">"
+                + "<bpmn:process id=\"a\" isExecutable=\"true\"><bpmn:startEvent id=\"Start\"/>"
+                + "<bpmn:serviceTask id=\"Ship\" camunda:type=\"external\" camunda:topic=\"ship\"/>"
+                + "<bpmn:boundaryEvent id=\"Late\" attachedToRef=\"Ship\"><bpmn:timerEventDefinition>"
+                + "<bpmn:timeDuration> PT1H </bpmn:timeDuration></bpmn:timerEventDefinition></bpmn:boundaryEvent>"
+                + "<bpmn:intermediateCatchEvent id=\"Pause\"><bpmn:timerEventDefinition><bpmn:timeDate>${due}</bpmn:timeDate>"
+                + "</bpmn:timerEventDefinition></bpmn:intermediateCatchEvent><bpmn:endEvent id=\"End\"/>"
+                + "<bpmn:sequenceFlow id=\"f1\" sourceRef=\"Start\" targetRef=\"Ship\"/>"
+                + "<bpmn:sequenceFlow id=\"f2\" sourceRef=\"Ship\" targetRef=\"Pause\"/>"
+                + "<bpmn:sequenceFlow id=\"f3\" sourceRef=\"Pause\" targetRef=\"End\"/>"
+                + "<bpmn:sequenceFlow id=\"f4\" sourceRef=\"Late\" targetRef=\"End\"/>"
+                + "</bpmn:process></bpmn:definitions>";
+        Decision d = load(Map.of(), file);
+        assertEquals("carried out", d.result());
+        byte[] record = d.records().get(0).data();
+        assertEquals(List.of(), WireContract.errors("Version", record));
+        JsonNode steps = JSON.readTree(record).get("steps");
+        assertEquals("[{\"event\":\"Late\",\"time\":{\"duration\":\"PT1H\"},\"to\":\"End\"}]",
+                steps.get(0).get("deadlines").toString());
+        assertEquals("{\"step\":\"Pause\",\"what\":\"TIMER\",\"next\":\"End\",\"time\":{\"date\":\"${due}\"}}",
+                steps.get(1).toString());
+        assertNotNull(Version.read("rec.1.ver.a.1", record));
+    }
+
     // ---- loads ---------------------------------------------------------------------------------------------------
 
     /** A load of {@code files} decided as the part processor decides it, the latest versions being {@code latest}. */

@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.DateTimeException;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Map;
 import java.util.Set;
@@ -33,6 +34,21 @@ final class Forms {
     /** A wait: an ISO 8601 duration of days, hours, minutes and seconds, as the spec gives it. */
     static final Pattern DURATION = Pattern.compile(
             "P(?!$)([0-9]+D)?(T(?=[0-9])([0-9]+H)?([0-9]+M)?([0-9]+(\\.[0-9]+)?S)?)?");
+    /** A moment in UTC, as the engine writes it. */
+    private static final Pattern MOMENT = Pattern.compile(
+            "(-[0-9]{4,10}|[0-9]{4})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z");
+
+    /** Whether {@code text} is a moment in the spec's form and names one there is. */
+    static boolean moment(String text) {
+        if (!MOMENT.matcher(text).matches()) return false;
+        try {
+            Instant.parse(text);
+            return true;
+        } catch (DateTimeException e) {
+            return false;
+        }
+    }
+
     /**
      * Whether {@code text} is a wait in the spec's form a duration holds: at most nine digits after the seconds' point
      * and under 2⁶³ seconds in all.

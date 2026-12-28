@@ -31,7 +31,13 @@ once.
 
 A job made Waiting is also written to the channel of its job type, where a worker takes it through the type's shared
 consumer. The time keeper of the engine that holds a part writes the commands that time makes due: a job whose wait
-before its next try has passed, and a job whose work bound has passed while it was In processing.
+before its next try has passed, a job whose work bound has passed while it was In processing, and an instance whose
+timer event or deadline has come. Each start of a step with a time has a small record of its own for this, written in
+the same batch as the instance, unless the step ends in the decision that starts it; the record ends with the step,
+and an outside service removes it then. The record of an instance whose own record could not be read still says that
+it runs; it is finished once that instance is Terminated. A time is read on the clock of the machine whose engine
+holds the part, so a deployment keeps its servers' clocks in step: when they differ, a time that is read on another
+machine after a takeover comes early or late by the difference.
 
 ## Where parts run
 
@@ -81,17 +87,31 @@ A workflow that uses only what the engine runs behaves as on Camunda 7, except i
   interrupting or without exactly one path out, an error event or error end event naming an error the file does not
   hold, an error with an empty code and an error message that holds `${` are refused at load; Camunda 7 loads them,
   taking the first event drawn of two that match and working the message out as an expression.
+- A timer event on a boundary marked as not interrupting, a timer event without exactly one path out or with a path in
+  on a boundary, a repeating time, a time not in its form, such as a date with no time zone, a time that mixes text
+  with `${...}`, and a loop made only of gateways and timer events are refused at load; Camunda 7 loads them, reading
+  a date with no time zone in the time zone of the machine its engine runs on.
+- A timer's duration is counted on the calendar in UTC, and one of zero or below comes due at once; `timeDuration`
+  takes a duration and `timeDate` a date, where Camunda 7 takes either in either place; an expression that gives no
+  usable time makes the step an incident, a text item that holds a date with no time zone among them. Camunda 7 counts
+  days, and reads such a text, in the time zone of the machine its engine runs on, and adds a duration's years before
+  its months, not both together; the start or the completion that brings the instance to a time it cannot read fails.
+- When a service task's deadline passes, its output parameters are not worked out, as in Camunda 8; Camunda 7 works
+  them out and writes them.
+- A cancel, and a deadline of a call, end a very long chain of calls from the top down in more than one write; a called
+  instance not reached yet goes on until its turn. Camunda 7 ends the whole chain at once.
 
 ## Not yet in this release
 
-The engine runs service tasks, calls, exclusive gateways and the paths error events give, from the start event to an
-end event. This release does not yet run:
+The engine runs service tasks, calls, exclusive gateways, timer events in a path, deadlines on service tasks and
+calls, and the paths error events give, from the start event to an end event. This release does not yet run:
 
 - **Starting a chosen version**: a start names a version other than the latest.
 - **Batch start**: one command starts many instances.
-- **Parallel work**: several paths at once, joined, with the parallel and inclusive gateways.
+- **Timed start**: a workflow that starts by itself at a time or again and again.
+- **Parallel work**: several paths at once, joined, with the parallel and inclusive gateways, and a timer event that
+  reminds beside a step without ending it.
 - **Event-based gateway**: waiting for whichever of several events comes first.
-- **Timers**: waiting for a time or a duration.
 - **Messages**: a waiting instance moved on by a message naming it.
 - **Moving an instance** to another step of its workflow.
 - **Moving to a new version**: running instances moved to a newer version.

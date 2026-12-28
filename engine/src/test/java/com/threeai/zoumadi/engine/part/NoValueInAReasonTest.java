@@ -98,6 +98,11 @@ class NoValueInAReasonTest {
         String giving = start("output");
         String givingJob = giving + "-" + giving.split("-")[1];
         decide("cmd.3.done.worker-1.check", report(giving, "Check", givingJob, 1, ",\"data\":{\"r\":" + ITEM + "}"));
+        // A timer event whose time the marked item gives, and one that orders it.
+        store.load("pause", 1, Step.timer("Pause", Loaded.date("${a}")), END);
+        start("pause");
+        store.load("late", 1, CHECK.until(List.of(new Step.Deadline("Late", Loaded.date("${a > 1}"), "End"))), END);
+        start("late");
         // A business error an event of its task catches, the code, the detail and the data marked: its output gives no
         // value on the code, and its catch would take the instance over the instance limit.
         store.load("caught", 1, CHECK.with(List.of(), List.of(new Step.Parameter("o", "${code > 1}")))

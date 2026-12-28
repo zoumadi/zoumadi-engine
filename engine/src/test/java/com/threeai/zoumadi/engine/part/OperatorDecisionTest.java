@@ -128,6 +128,7 @@ class OperatorDecisionTest {
                 assertCarriedOut(d, 4);
                 assertEquals("TERMINATED", record(d, 0, INSTANCE_SUBJECT).get("state").asText());
                 assertEquals("CANCELLED", record(d, 1, JOB_SUBJECT).get("state").asText(), state + " " + job);
+                assertFalse(record(d, 1, JOB_SUBJECT).has("incident"), "a Cancelled job carries no incident");
                 assertFalse(record(d, 1, JOB_SUBJECT).has("wait"), "the wait is kept only while the job is Retry waiting");
                 assertEquals(List.of(), WireContract.errors("Job", d.records().get(1).data()), state + " " + job);
             }
@@ -185,7 +186,11 @@ class OperatorDecisionTest {
 
     @Test
     void anInstanceWhoseRecordCannotBeReadIsFaultedAndTheCommandRefused() throws Exception {
-        for (String unreadable : List.of("not json", "{\"kind\":\"instance\"}", "[]")) {
+        // The last three are in their form but for a link to another instance that is no instance identity; the
+        // last of them holds an identity and more.
+        for (String unreadable : List.of("not json", "{\"kind\":\"instance\"}", "[]",
+                instance("ACTIVE", ",\"callingInstance\":\"*\""), instance("ACTIVE", ",\"calledInstance\":\"1-7\""),
+                instance("ACTIVE", ",\"callingInstance\":\"x1-6-1\""))) {
             Decision d = Decide.of(1, AT, "cmd.1.restrict.operator-1", bytes("{\"instance\":\"1-7-1\"}"), HEAD, LIMITS,
                     new Found(new Found.Read(INSTANCE_SUBJECT, bytes(unreadable)), null), STEPS);
             assertEquals(3, d.records().size(), unreadable);

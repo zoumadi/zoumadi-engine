@@ -13,6 +13,7 @@ import java.util.List;
 
 import static com.threeai.zoumadi.engine.part.Forms.JSON;
 import static com.threeai.zoumadi.engine.part.Forms.bytes;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -313,7 +314,7 @@ class ErrorDecisionTest {
         assertFalse(caller.has("calledInstance"));
         assertEquals("{\"a\":" + Walk.number(2) + ",\"result\":" + Walk.number(1) + ",\"code\":" + Walk.text("LOST")
                 + ",\"why\":" + Walk.text("gone") + "}", caller.get("data").toString());
-        assertEquals(new Decision.GoOn("3-10-1", 11), d.goOn());
+        assertEquals(new Decision.GoOn("3-10-1", 11), Walk.goOn(d));
         assertEquals(List.of(), d.raised());
         assertEquals(List.of(), d.issued(), "the decision moves nothing after the catch");
     }
@@ -367,9 +368,9 @@ class ErrorDecisionTest {
         assertEquals("{\"rootM\":" + Walk.number(5) + ",\"code\":" + Walk.text("E1") + ",\"detail\":" + NULL + "}",
                 top.get("data").toString(), "an item a copy names that its source does not hold is not copied");
         assertFalse(top.has("calledInstance"));
-        assertEquals(new Decision.GoOn("3-10-1", 12), d.goOn());
+        assertEquals(new Decision.GoOn("3-10-1", 12), Walk.goOn(d));
         assertEquals(List.of(), d.raised());
-        carriedOut(goOn(d.goOn()));
+        carriedOut(goOn(Walk.goOn(d)));
         assertEquals("Recover ACTIVE", at("3-10-1"));
     }
 
@@ -406,6 +407,37 @@ class ErrorDecisionTest {
     }
 
     @Test
+    void anErrorEndEventWhoseErrorHasNoMessageWritesTheNullUnderTheDetailItem() throws Exception {
+        store.load("orders", 1, PAY, RECOVER, END);
+        store.load("billing", 1, CHARGE, Step.end("Gone", new Step.EndError("LOST", null)));
+        start("orders", "\"a\":" + Walk.number(2));
+        carriedOut(done("3-10-2", "\"r\":" + Walk.number(1)));
+        assertEquals("Gone TERMINATED none", at("3-10-2") + " " + Walk.incident(instance("3-10-2")));
+        assertEquals("Refused ACTIVE none", at("3-10-1") + " " + Walk.incident(instance("3-10-1")));
+        assertEquals("{\"a\":" + Walk.number(2) + ",\"result\":" + Walk.number(1) + ",\"code\":" + Walk.text("LOST")
+                + ",\"why\":" + NULL + "}", instance("3-10-1").get("data").toString());
+    }
+
+    @Test
+    void anErrorEndEventsErrorIsCaughtTwoCallsUpPastACallWithNoEvent() throws Exception {
+        store.load("root", 1, call("Mid", "mid", null).catching(List.of(new Step.Catch("Up", "LOST", "Recover", "code",
+                "why"))).to("End"), RECOVER, END);
+        store.load("mid", 1, call("Bill", "billing", null), END);
+        store.load("billing", 1, CHARGE, LOST);
+        carriedOut(start("root", ""));
+        carriedOut(goOn(store.goOns.get(0)));
+        assertEquals("Charge ACTIVE", at("3-11-1"));
+        Decision d = carriedOut(done("3-11-1", ""));
+        assertEquals("Lost TERMINATED", at("3-11-1"));
+        assertEquals("Bill TERMINATED", at("3-10-2"));
+        assertEquals("Up ACTIVE none", at("3-10-1") + " " + Walk.incident(instance("3-10-1")));
+        assertEquals("{\"code\":" + Walk.text("LOST") + ",\"why\":" + Walk.text("gone") + "}",
+                instance("3-10-1").get("data").toString());
+        carriedOut(goOn(Walk.goOn(d)));
+        assertEquals("Recover ACTIVE", at("3-10-1"));
+    }
+
+    @Test
     void theCodeAloneMayTakeTheCatchingInstanceOverTheLimitForABusinessErrorAndForAnErrorEndEvent() throws Exception {
         String pad = "\"pad\":" + Walk.text("p".repeat(170));
         limits = instanceLimit(("{" + pad + "}").length() + 10);
@@ -438,7 +470,7 @@ class ErrorDecisionTest {
         assertEquals("Check TERMINATED ERROR_CAUGHT", at("3-900-1") + " " + job("3-900-1").get("state").asText());
         assertEquals("Again TERMINATED", at("3-63-1"));
         assertEquals("Caught ACTIVE {\"code\":" + Walk.text("E") + "}", at("3-64-1") + " " + instance("3-64-1").get("data"));
-        assertEquals(new Decision.GoOn("3-64-1", 2000), d.goOn());
+        assertEquals(new Decision.GoOn("3-64-1", 2000), Walk.goOn(d));
         // The 65th would catch, and is not asked: an incident that names it, and nothing ends.
         store = new Store(3, new Head("n1", 1L, 9));
         chain(66, 65);
@@ -451,7 +483,7 @@ class ErrorDecisionTest {
 
     @Test
     void aCallingInstanceThatIsRestrictedFaultedEndedOrNotThereIsNotAskedAndTheIncidentNamesIt() throws Exception {
-        for (String how : List.of("RESTRICTED", "FAULTED", "TERMINATED", "COMPLETE", "removed")) {
+        for (String how : List.of("RESTRICTED", "FAULTED", "TERMINATED", "COMPLETE", "removed", "left")) {
             store = new Store(3, new Head("n1", 1L, 9));
             position = 10;
             store.load("orders", 1, call("Pay", "billing", null).catching(List.of(new Step.Catch("Any", null, "End", "code",
@@ -460,6 +492,11 @@ class ErrorDecisionTest {
             start("orders", "");
             if (how.equals("removed")) {
                 store.remove("rec.3.inst.3-10-1.orders");
+            } else if (how.equals("left")) {
+                // A deadline of the call ended it, and the chain below it is still to end.
+                ObjectNode left = (ObjectNode) instance("3-10-1");
+                left.remove("calledInstance");
+                store.put("rec.3.inst.3-10-1.orders", bytes(left.put("step", "TooLate")));
             } else {
                 store.put("rec.3.inst.3-10-1.orders", bytes(((ObjectNode) instance("3-10-1")).put("state", how)));
             }
@@ -468,6 +505,9 @@ class ErrorDecisionTest {
             assertEquals(cause + "}", Walk.incident(job("3-10-2")), how);
             assertEquals(cause + ",\"job\":\"3-10-2-10\"}", Walk.incident(instance("3-10-2")), how);
             assertEquals("INCIDENT 1 3 {}", state(job("3-10-2")) + " " + instance("3-10-2").get("data"), how);
+            assertTrue(job("3-10-2").get("incident").get("reason").asText().length() <= ("The worker reported a business error"
+                    + " that step Charge gives no path for; the calling instance 3-10-1 was not asked: it is more than 64"
+                    + " calls above the instance the error arose in").length(), how + ": no longer than the longest reason");
             assertEquals(4, d.records().size(), how + ": the instance, its job, the outcome and the head");
             // A retry makes the job Waiting on a new try; done, its instance reaches the error end event, whose error
             // is not asked there either.
@@ -482,7 +522,7 @@ class ErrorDecisionTest {
             Decision retried = carriedOut(operator("retry", "3-10-2"));
             assertEquals("Lost TERMINATED none", at("3-10-2") + " " + Walk.incident(instance("3-10-2")));
             assertEquals("Any ACTIVE {\"code\":" + Walk.text("LOST") + "}", at("3-10-1") + " " + instance("3-10-1").get("data"));
-            assertEquals(new Decision.GoOn("3-10-1", retried.head().decided()), retried.goOn());
+            assertEquals(new Decision.GoOn("3-10-1", retried.head().decided()), Walk.goOn(retried));
         }
     }
 
@@ -507,6 +547,40 @@ class ErrorDecisionTest {
             assertEquals("Charge FAULTED", at("3-10-2"), what);
             assertEquals("WAITING 1 3", state(job("3-10-2")), what + ": the job is as it was");
             assertEquals(List.of("rec.3.inst.3-10-2.billing", "rec.3.out.worker-1.11", "rec.3.head"), subjects(d), what);
+        }
+    }
+
+    @Test
+    void anInstanceWhoseCallingInstanceIsNoInstanceIdentityIsARecordNotInItsForm() throws Exception {
+        // The last holds an identity and more: the whole text is held to the form.
+        for (String link : List.of("*", ">", "3-1", "3-1-1.*")) {
+            store = new Store(3, new Head("n1", 1L, 9));
+            chain(1, 0);
+            store.put("rec.3.inst.3-900-1.leaf", bytes(((ObjectNode) instance("3-900-1")).put("callingInstance", link)));
+            Decision d = error("3-900-1", "E", null, null);
+            assertEquals("refused SYS_FOLD_UNPROCESSABLE", refused(d), link);
+            JsonNode faulted = instance("3-900-1");
+            assertEquals("FAULTED The engine could not read the instance's record", faulted.get("state").asText() + " "
+                    + faulted.path("fault").path("reason").asText(), link);
+            assertFalse(faulted.has("step") || faulted.has("callingInstance"), link + ": written from its subject alone");
+            assertEquals("WAITING 1 3", state(job("3-900-1")), link + ": the job is as it was");
+        }
+    }
+
+    @Test
+    void aCallingInstanceWhoseOwnCallingInstanceIsNoInstanceIdentityMakesTheCommandsInstanceFaulted() throws Exception {
+        for (String link : List.of("3-1", "*", ">")) {
+            store = new Store(3, new Head("n1", 1L, 9));
+            chain(2, 0);
+            // Written last: a store asked by a subject with a wildcard gives its latest record that matches.
+            byte[] calling = bytes(((ObjectNode) instance("3-1-1")).put("callingInstance", link));
+            store.put("rec.3.inst.3-1-1.plain", calling);
+            Decision d = error("3-900-1", "E", null, null);
+            assertEquals("refused SYS_FOLD_UNPROCESSABLE", refused(d), link);
+            assertEquals("Check FAULTED", at("3-900-1"), link);
+            assertFalse(job("3-900-1").has("incident"), link + ": no incident names the text");
+            assertEquals("WAITING 1 3", state(job("3-900-1")), link + ": the job is as it was");
+            assertArrayEquals(calling, store.get("rec.3.inst.3-1-1.plain"), link + ": the calling record is left as it is");
         }
     }
 
@@ -570,7 +644,7 @@ class ErrorDecisionTest {
                 instance("3-10-2").get("data").toString(), "what the catch on its task wrote");
         assertEquals("Up ACTIVE {\"leafCode\":" + Walk.text("E") + ",\"upCode\":" + Walk.text("LOST") + "}", at("3-10-1")
                 + " " + instance("3-10-1").get("data"), "the copy from the instance below as the first catch left it");
-        assertEquals(new Decision.GoOn("3-10-1", 11), d.goOn());
+        assertEquals(new Decision.GoOn("3-10-1", 11), Walk.goOn(d));
         assertTrue(caller.length > 0);
     }
 
@@ -588,7 +662,7 @@ class ErrorDecisionTest {
         assertEquals("End COMPLETE", at("3-11-1"));
         assertEquals("Lost TERMINATED {\"r\":" + Walk.number(1) + "}", at("3-10-2") + " " + instance("3-10-2").get("data"));
         assertEquals("Any ACTIVE {\"code\":" + Walk.text("LOST") + "}", at("3-10-1") + " " + instance("3-10-1").get("data"));
-        assertEquals(new Decision.GoOn("3-10-1", 12), d.goOn(), "the decision's one go on");
+        assertEquals(new Decision.GoOn("3-10-1", 12), Walk.goOn(d), "the decision's one go on");
     }
 
     @Test
@@ -604,13 +678,13 @@ class ErrorDecisionTest {
             assertEquals(List.of("rec.3.inst.3-10-1.orders", "rec.3.inst.3-10-2.billing", "rec.3.out.caller-1.10",
                     "rec.3.head"), subjects(d));
             assertEquals("Lost TERMINATED Refused ACTIVE", at("3-10-2") + " " + at("3-10-1"));
-            assertEquals(new Decision.GoOn("3-10-1", 10), d.goOn());
+            assertEquals(new Decision.GoOn("3-10-1", 10), Walk.goOn(d));
             // The event's path leads to an error end event, which no instance above catches.
             if (lifted) {
                 carriedOut(operator("restrict", "3-10-1"));
                 carriedOut(operator("lift", "3-10-1"));
             } else {
-                carriedOut(goOn(d.goOn()));
+                carriedOut(goOn(Walk.goOn(d)));
             }
             assertEquals("Again ACTIVE " + UNHANDLED + "\"AGAIN\"}", at("3-10-1") + " " + Walk.incident(instance("3-10-1")));
             Decision retried = carriedOut(operator("retry", "3-10-1"));
@@ -627,7 +701,7 @@ class ErrorDecisionTest {
         String subject = "cmd.3.error.worker-1.charge";
         byte[] body = ("{\"instance\":\"3-10-2\",\"step\":\"Charge\",\"job\":\"3-10-2-10\",\"try\":1,\"errorCode\":\"E\"}")
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        Found found = Reads.found(3, Decide.needs(3, subject, body, limits), store.versions, store);
+        Found found = Reads.found(3, Decide.needs(3, subject, body, limits), store.versions, store, Store.NO_CLOCK);
         Decision d = Decide.unwritable(3, 11, subject, store.head, limits, found);
         assertEquals(List.of("rec.3.inst.3-10-2.billing", "rec.3.out.worker-1.11", "rec.3.head"), subjects(d));
         assertEquals("FAULTED", JSON.readTree(d.records().get(0).data()).get("state").asText());

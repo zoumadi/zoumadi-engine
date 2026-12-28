@@ -23,6 +23,7 @@ enum Kind {
     LOAD("load", false),
     WAIT_PASSED("wait-passed", false),
     BOUND_PASSED("bound-passed", false),
+    TIME_PASSED("time-passed", false),
     GO_ON("go-on", false);
 
     /** The kind's token in a channel, after the part. */

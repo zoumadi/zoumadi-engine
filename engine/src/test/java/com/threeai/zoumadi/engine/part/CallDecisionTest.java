@@ -213,13 +213,13 @@ class CallDecisionTest {
         JsonNode pending = instance("3-10-2", "chain");
         assertEquals("Again", pending.get("step").asText());
         assertFalse(pending.has("calledInstance") || pending.has("incident"), "its call is not made yet");
-        assertEquals(new Decision.GoOn("3-10-2", 10), first.goOn());
-        assertEquals("3-10-2:10", first.goOn().id());
-        Decision next = goOn(first.goOn());
+        assertEquals(new Decision.GoOn("3-10-2", 10), Walk.goOn(first));
+        assertEquals("3-10-2:10", Walk.goOn(first).id());
+        Decision next = goOn(Walk.goOn(first));
         assertEquals("carried out", next.result());
         assertEquals(List.of("rec.3.inst.3-10-2.chain", "rec.3.inst.3-11-1.chain", "rec.3.out.n1.11", "rec.3.head"),
                 subjects(next));
-        assertEquals(new Decision.GoOn("3-11-1", 11), next.goOn());
+        assertEquals(new Decision.GoOn("3-11-1", 11), Walk.goOn(next));
     }
 
     @Test
@@ -228,7 +228,7 @@ class CallDecisionTest {
         store.load("mid", 1, call("Leaf", "leaf", Step.Binding.LATEST, null, null, "r:r"), END);
         store.load("leaf", 1, CHECK, END);
         Decision started = start("root");
-        goOn(started.goOn());
+        goOn(Walk.goOn(started));
         Decision done = done("3-11-1", "Check", "3-11-1-11", "check", "\"r\":" + LONG);
         assertEquals("COMPLETE", instance("3-11-1", "leaf").get("state").asText());
         assertEquals("COMPLETE", instance("3-10-2", "mid").get("state").asText());
@@ -236,15 +236,15 @@ class CallDecisionTest {
         assertEquals("ACTIVE", root.get("state").asText());
         assertEquals("Mid", root.get("step").asText(), "its move on is the go on's");
         assertEquals("{\"r\":" + LONG + "}", root.get("data").toString(), "it holds the results once mid ends");
-        assertEquals(new Decision.GoOn("3-10-1", 12), done.goOn(), "the go on names the root, which has not ended");
+        assertEquals(new Decision.GoOn("3-10-1", 12), Walk.goOn(done), "the go on names the root, which has not ended");
         // An outside service removes the finished instances before the go on is decided.
         store.remove("rec.3.inst.3-11-1.leaf");
         store.remove("rec.3.inst.3-10-2.mid");
-        assertEquals("carried out", goOn(done.goOn()).result());
+        assertEquals("carried out", goOn(Walk.goOn(done)).result());
         root = instance("3-10-1", "root");
         assertEquals("COMPLETE", root.get("state").asText());
         assertEquals("{\"r\":" + LONG + "}", root.get("data").toString());
-        assertEquals("BUS_INVALID_STATE", outcome(goOn(done.goOn())).get("code").asText(), "the move on is done");
+        assertEquals("BUS_INVALID_STATE", outcome(goOn(Walk.goOn(done))).get("code").asText(), "the move on is done");
     }
 
     @Test
@@ -252,7 +252,7 @@ class CallDecisionTest {
         store.load("chain", 1, call("Again", "chain", Step.Binding.LATEST, null), END);
         Decision first = start("chain");
         operator("restrict", "3-10-2");
-        Decision late = goOn(first.goOn());
+        Decision late = goOn(Walk.goOn(first));
         assertEquals("refused", late.result());
         assertEquals("BUS_INVALID_STATE", outcome(late).get("code").asText());
         assertEquals("RES_NOT_FOUND", outcome(decide("cmd.3.go-on.n1", "{\"instance\":\"3-99-1\",\"revision\":5}", LIMITS))
@@ -278,7 +278,7 @@ class CallDecisionTest {
         store.load("root", 1, call("Mid", "mid", Step.Binding.LATEST, null), END);
         store.load("mid", 1, call("Leaf", "leaf", Step.Binding.LATEST, null), END);
         store.load("leaf", 1, CHECK, END);
-        goOn(start("root").goOn());
+        goOn(Walk.goOn(start("root")));
         assertEquals("BUS_INVALID_STATE", outcome(operator("cancel", "3-10-2")).get("code").asText(), "not a root");
         Decision d = operator("cancel", "3-10-1");
         assertEquals("carried out", d.result());
@@ -288,7 +288,7 @@ class CallDecisionTest {
             assertEquals("TERMINATED", instance(i[0], i[1]).get("state").asText(), i[0]);
         }
         assertEquals("CANCELLED", JSON.readTree(store.get("rec.3.job.3-11-1.3-11-1-11.check")).get("state").asText());
-        assertNull(d.goOn());
+        assertNull(Walk.goOn(d));
     }
 
     @Test
@@ -297,17 +297,17 @@ class CallDecisionTest {
         position = 2000;
         Decision first = operator("cancel", "3-1-1");
         assertEquals(Decision.BATCH_RECORDS, first.records().size(), "the root and 997 below, the outcome and the head");
-        assertEquals(new Decision.GoOn("3-998-1", 2000, "3-999-1"), first.goOn(), "the last ended and the first left");
-        assertEquals("3-998-1:2000", first.goOn().id());
+        assertEquals(new Decision.GoOn("3-998-1", 2000, "3-999-1"), Walk.goOn(first), "the last ended and the first left");
+        assertEquals("3-998-1:2000", Walk.goOn(first).id());
         assertEquals("ACTIVE", instance("3-999-1", "chain").get("state").asText());
-        Decision rest = goOn(first.goOn());
+        Decision rest = goOn(Walk.goOn(first));
         assertEquals("carried out", rest.result());
         for (int k = 1; k <= 1100; k++) {
             assertEquals("TERMINATED", instance("3-" + k + "-1", "chain").get("state").asText(), "3-" + k + "-1");
         }
         assertEquals("CANCELLED", JSON.readTree(store.get(job)).get("state").asText());
-        assertNull(rest.goOn());
-        assertEquals("BUS_INVALID_STATE", outcome(goOn(first.goOn())).get("code").asText(), "nothing left to end");
+        assertNull(Walk.goOn(rest));
+        assertEquals("BUS_INVALID_STATE", outcome(goOn(Walk.goOn(first))).get("code").asText(), "nothing left to end");
     }
 
     @Test
@@ -317,7 +317,7 @@ class CallDecisionTest {
         Decision first = operator("cancel", "3-1-1");
         // An outside service removes the Terminated instances before the go on is decided.
         for (int k = 1; k <= 998; k++) store.remove("rec.3.inst.3-" + k + "-1.chain");
-        Decision rest = goOn(first.goOn());
+        Decision rest = goOn(Walk.goOn(first));
         assertEquals("carried out", rest.result());
         for (int k = 999; k <= 1100; k++) {
             assertEquals("TERMINATED", instance("3-" + k + "-1", "chain").get("state").asText(), "3-" + k + "-1");
@@ -329,10 +329,10 @@ class CallDecisionTest {
     void aCancelsGoOnTheBrokerRefusesForGoodMakesTheFirstInstanceOfItsChainFaulted() throws Exception {
         chain(1100);
         position = 2000;
-        Decision.GoOn goOn = operator("cancel", "3-1-1").goOn();
+        Decision.GoOn goOn = Walk.goOn(operator("cancel", "3-1-1"));
         byte[] body = bytes(JSON.createObjectNode().put("instance", goOn.instance()).put("revision", goOn.revision())
                 .put("below", goOn.below()));
-        Found found = Reads.found(3, Decide.needs(3, "cmd.3.go-on.n1", body, LIMITS), store.versions, store);
+        Found found = Reads.found(3, Decide.needs(3, "cmd.3.go-on.n1", body, LIMITS), store.versions, store, Store.NO_CLOCK);
         Decision d = Decide.unwritable(3, 2001, "cmd.3.go-on.n1", store.head, LIMITS, found);
         assertEquals("rec.3.inst.3-999-1.chain", d.records().get(0).subject());
         assertEquals("FAULTED", JSON.readTree(d.records().get(0).data()).get("state").asText());
@@ -360,7 +360,7 @@ class CallDecisionTest {
         assertEquals("TERMINATED", instance("3-10-1", "orders").get("state").asText());
         assertEquals("TERMINATED", instance("3-10-2", "billing").get("state").asText());
         assertEquals("CANCELLED", JSON.readTree(store.get("rec.3.job.3-10-2.3-10-2-10.charge")).get("state").asText());
-        assertNull(d.goOn());
+        assertNull(Walk.goOn(d));
     }
 
     @Test
@@ -376,7 +376,7 @@ class CallDecisionTest {
             store.load("root", 1, call("Mid", "mid", Step.Binding.LATEST, null), END);
             store.load("mid", 1, call("Leaf", "leaf", Step.Binding.LATEST, null), END);
             store.load("leaf", 1, CHECK, END);
-            goOn(start("root").goOn());
+            goOn(Walk.goOn(start("root")));
             byte[] leafJob = store.get("rec.3.job.3-11-1.3-11-1-11.check");
             store.put("rec.3.inst.3-10-2.mid", mid.getBytes(StandardCharsets.UTF_8));
             Decision d = operator("cancel", "3-10-1");
@@ -388,8 +388,132 @@ class CallDecisionTest {
             assertEquals("TERMINATED", ended.get("state").asText(), mid);
             assertEquals("3-10-2", ended.get("id").asText());
             assertEquals("mid", ended.get("workflow").asText(), "from what its subject names");
+            assertEquals(List.of(), WireContract.errors("Instance", bytes(ended)), mid);
             assertEquals("ACTIVE", instance("3-11-1", "leaf").get("state").asText());
             assertArrayEquals(leafJob, store.get("rec.3.job.3-11-1.3-11-1-11.check"), "its job is not reached");
+        }
+    }
+
+    @Test
+    void aCancelOfARootCancelsTheOpenJobOfACalledInstanceWhoseRecordCouldNotBeRead() throws Exception {
+        // Its record names no step, and an instance has at most one open job: that job is its step's. A finished one
+        // stays as it is, and so does one whose record cannot be read.
+        String engineWrote = "{\"kind\":\"instance\",\"id\":\"3-10-2\",\"workflow\":\"billing\",\"data\":{},"
+                + "\"state\":\"FAULTED\",\"revision\":11,\"fault\":{\"code\":\"SYS_FOLD_UNPROCESSABLE\","
+                + "\"reason\":\"The engine could not read the instance's record\"}}";
+        String subject = "rec.3.job.3-10-2.3-10-2-10.charge";
+        for (String called : List.of(engineWrote, "not json")) {
+            for (String job : List.of("as it is", "DONE", "not json")) {
+                store();
+                store.load("orders", 1, call("Pay", "billing", Step.Binding.LATEST, null), END);
+                store.load("billing", 1, CHARGE, END);
+                start("orders");
+                ObjectNode read = (ObjectNode) JSON.readTree(store.get(subject));
+                if (job.equals("DONE")) store.put(subject, bytes(read.put("state", "DONE")));
+                if (job.equals("not json")) store.put(subject, job.getBytes(StandardCharsets.UTF_8));
+                byte[] before = store.get(subject);
+                store.put("rec.3.inst.3-10-2.billing", called.getBytes(StandardCharsets.UTF_8));
+                Decision d = operator("cancel", "3-10-1");
+                String what = called + ", its job " + job;
+                assertEquals("carried out", d.result(), what);
+                assertEquals("TERMINATED", instance("3-10-2", "billing").get("state").asText(), what);
+                if (job.equals("as it is")) {
+                    assertEquals("CANCELLED", JSON.readTree(store.get(subject)).get("state").asText(), what);
+                } else {
+                    assertArrayEquals(before, store.get(subject), what);
+                }
+            }
+        }
+    }
+
+    @Test
+    void aCancelDownAChainEndsAtAnInstanceWhoseCalledInstanceIsNoInstanceIdentity() throws Exception {
+        // The last holds an identity and more: the whole text is held to the form.
+        for (String link : List.of("*", ">", "3-11", "3-11-1.*")) {
+            store();
+            store.load("root", 1, call("Mid", "mid", Step.Binding.LATEST, null), END);
+            store.load("mid", 1, call("Leaf", "leaf", Step.Binding.LATEST, null), END);
+            store.load("leaf", 1, CHECK, END);
+            goOn(Walk.goOn(start("root")));
+            byte[] leafJob = store.get("rec.3.job.3-11-1.3-11-1-11.check");
+            // Written last: a store asked by a subject with a wildcard gives its latest record that matches.
+            store.put("rec.3.inst.3-10-2.mid", bytes(((ObjectNode) instance("3-10-2", "mid")).put("calledInstance", link)));
+            Decision d = operator("cancel", "3-10-1");
+            assertEquals("carried out", d.result(), link);
+            assertEquals(List.of("rec.3.inst.3-10-1.root", "rec.3.inst.3-10-2.mid", "rec.3.out.operator-1.12", "rec.3.head"),
+                    subjects(d), link + ": nothing is read or written by the text");
+            JsonNode ended = instance("3-10-2", "mid");
+            assertEquals("TERMINATED", ended.get("state").asText(), link);
+            assertFalse(ended.has("step") || ended.has("calledInstance"), link + ": from what its subject names");
+            assertEquals("ACTIVE", instance("3-11-1", "leaf").get("state").asText(), link);
+            assertArrayEquals(leafJob, store.get("rec.3.job.3-11-1.3-11-1-11.check"), link + ": its job is not reached");
+        }
+    }
+
+    @Test
+    void aCancelDownAChainEndsAtAnInstanceWhoseCallingInstanceIsNoInstanceIdentityAndReachesNothingItCalled()
+            throws Exception {
+        // Its record names what it called, in its form, and is not read in part: a record not in its form is one the
+        // cancel cannot read. The last text holds an identity and more.
+        for (String link : List.of("*", "3-10", "3-10-1.*")) {
+            store();
+            store.load("root", 1, call("Mid", "mid", Step.Binding.LATEST, null), END);
+            store.load("mid", 1, call("Leaf", "leaf", Step.Binding.LATEST, null), END);
+            store.load("leaf", 1, CHECK, END);
+            goOn(Walk.goOn(start("root")));
+            byte[] leaf = store.get("rec.3.inst.3-11-1.leaf");
+            byte[] leafJob = store.get("rec.3.job.3-11-1.3-11-1-11.check");
+            store.put("rec.3.inst.3-10-2.mid", bytes(((ObjectNode) instance("3-10-2", "mid")).put("callingInstance", link)));
+            Decision d = operator("cancel", "3-10-1");
+            assertEquals("carried out", d.result(), link);
+            assertEquals(List.of("rec.3.inst.3-10-1.root", "rec.3.inst.3-10-2.mid", "rec.3.out.operator-1.12", "rec.3.head"),
+                    subjects(d), link + ": what it called is not reached");
+            JsonNode ended = instance("3-10-2", "mid");
+            assertEquals("TERMINATED", ended.get("state").asText(), link);
+            assertFalse(ended.has("step") || ended.has("calledInstance") || ended.has("callingInstance"),
+                    link + ": from what its subject names");
+            assertArrayEquals(leaf, store.get("rec.3.inst.3-11-1.leaf"), link + ": the instance it called is as it was");
+            assertArrayEquals(leafJob, store.get("rec.3.job.3-11-1.3-11-1-11.check"), link + ": its job is not reached");
+        }
+    }
+
+    @Test
+    void aGoOnForAnInstanceWhoseRecordCannotBeReadMakesItFaulted() throws Exception {
+        for (String how : List.of("not json", "a callingInstance that is no instance identity")) {
+            store();
+            store.load("root", 1, call("Mid", "mid", Step.Binding.LATEST, null), END);
+            store.load("mid", 1, call("Leaf", "leaf", Step.Binding.LATEST, null), END);
+            store.load("leaf", 1, CHECK, END);
+            Decision first = start("root");
+            assertEquals("3-10-2", Walk.goOn(first).instance(), "the go on names the called instance");
+            store.put("rec.3.inst.3-10-2.mid", how.equals("not json") ? how.getBytes(StandardCharsets.UTF_8)
+                    : bytes(((ObjectNode) instance("3-10-2", "mid")).put("callingInstance", "3-10")));
+            Decision d = goOn(Walk.goOn(first));
+            assertEquals("refused", d.result(), how);
+            assertEquals("SYS_FOLD_UNPROCESSABLE", outcome(d).get("code").asText(), how);
+            JsonNode faulted = instance("3-10-2", "mid");
+            assertEquals("FAULTED The engine could not read the instance's record", faulted.get("state").asText() + " "
+                    + faulted.path("fault").path("reason").asText(), how);
+        }
+    }
+
+    @Test
+    void aCalledInstancesEndWhoseCallersRecordHoldsALinkThatIsNoInstanceIdentityMakesItFaulted() throws Exception {
+        for (String field : List.of("calledInstance", "callingInstance")) {
+            for (String link : List.of("*", ">", "3-10")) {
+                String what = field + " " + link;
+                store();
+                store.load("orders", 1, call("Pay", "billing", Step.Binding.LATEST, null), END);
+                store.load("billing", 1, CHARGE, END);
+                start("orders");
+                byte[] caller = bytes(((ObjectNode) instance("3-10-1", "orders")).put(field, link));
+                store.put("rec.3.inst.3-10-1.orders", caller);
+                Decision d = done("3-10-2", "Charge", "3-10-2-10", "charge", null);
+                assertEquals("refused", d.result(), what);
+                assertEquals("SYS_FOLD_UNPROCESSABLE", outcome(d).get("code").asText(), what);
+                assertEquals("FAULTED", instance("3-10-2", "billing").get("state").asText(), what);
+                assertArrayEquals(caller, store.get("rec.3.inst.3-10-1.orders"), what + ": the caller's record is left as it is");
+            }
         }
     }
 
@@ -433,7 +557,7 @@ class CallDecisionTest {
         store.load("chain", 1, call("Again", "chain", Step.Binding.LATEST, null), END);
         Decision chained = start("chain");
         operator("restrict", "3-14-2");
-        assertEquals("refused", goOn(chained.goOn()).result());
+        assertEquals("refused", goOn(Walk.goOn(chained)).result());
         operator("lift", "3-14-2");
         assertEquals("3-17-1", instance("3-14-2", "chain").get("calledInstance").asText());
         // A call step in Incident stays so until a retry.
@@ -453,10 +577,10 @@ class CallDecisionTest {
         store.load("root", 1, call("Mid", "mid", Step.Binding.LATEST, null, null, "r:r"), END);
         store.load("mid", 1, call("Leaf", "leaf", Step.Binding.LATEST, null, null, "r:r"), END);
         store.load("leaf", 1, CHECK, END);
-        goOn(start("root").goOn());
+        goOn(Walk.goOn(start("root")));
         operator("restrict", "3-10-1");
         Decision ended = done("3-11-1", "Check", "3-11-1-11", "check", "\"r\":" + LONG);
-        assertNull(ended.goOn(), "a restricted calling instance moves on at the lift");
+        assertNull(Walk.goOn(ended), "a restricted calling instance moves on at the lift");
         JsonNode root = instance("3-10-1", "root");
         assertEquals("RESTRICTED", root.get("state").asText());
         assertEquals("Mid", root.get("step").asText());
@@ -527,10 +651,10 @@ class CallDecisionTest {
         store.load("root", 1, call("Mid", "mid", Step.Binding.LATEST, null, null, "r:paid"), PAID, CHARGE, END);
         store.load("mid", 1, call("Leaf", "billing", Step.Binding.LATEST, null, null, "r:r"), END);
         Decision started = start("root");
-        goOn(started.goOn());
+        goOn(Walk.goOn(started));
         Decision ended = done("3-15-1", "Check", "3-15-1-15", "check", "\"r\":" + TRUE);
         assertEquals("Mid", instance("3-14-1", "root").get("step").asText());
-        goOn(ended.goOn());
+        goOn(Walk.goOn(ended));
         assertEquals("Charge", instance("3-14-1", "root").get("step").asText());
     }
 

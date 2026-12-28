@@ -26,6 +26,7 @@ import io.nats.client.api.PublishAck;
 import io.nats.client.impl.Headers;
 import io.nats.client.impl.NatsMessage;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -69,6 +70,8 @@ public final class PartProcessor implements Runnable {
     private final Consumer<PartProcessor> gaveUp;
     private final Decision.Limits limits;
     private final Versions versions;
+    /** The machine's clock, read only for a decision that asks its moment. */
+    private final Clock clock = Clock.systemUTC();
     private final String head;
     private volatile boolean stopping;
     private Thread thread;
@@ -313,7 +316,9 @@ public final class PartProcessor implements Runnable {
                         decision = Decide.of(part, position, command.getSubject(), command.getData(), current,
                                 limits, found, versions);
                     }
-                    if (decision.goOn() != null && !toCommands(decision.goOn(), span.carried())) return false;
+                    for (Decision.GoOn goOn : decision.goOns()) {
+                        if (!toCommands(goOn, span.carried())) return false;
+                    }
                     Written written = write(decision);
                     if (written == Written.UNWRITABLE) {
                         // Refused for good because of a record: an error the engine did not foresee.
@@ -427,7 +432,7 @@ public final class PartProcessor implements Runnable {
 
     /** Reads what the decision of a command names, by identity and from the leader. */
     private Found found(Needs needs) throws InterruptedException {
-        return Reads.found(part, needs, versions, this::last);
+        return Reads.found(part, needs, versions, this::last, clock);
     }
 
     /**

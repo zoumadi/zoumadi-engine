@@ -3,6 +3,7 @@
 
 package com.threeai.zoumadi.engine.part;
 
+import com.threeai.zoumadi.engine.expression.TimerTime;
 import com.threeai.zoumadi.engine.workflow.Step;
 import com.threeai.zoumadi.engine.workflow.Workflow;
 
@@ -18,14 +19,25 @@ final class Loaded {
     private Loaded() {
     }
 
-    /** The steps, each task and each call that says nothing of where it leads leading to the one after it. */
+    /** The steps, each task, call and timer event that says nothing of where it leads leading to the one after it. */
     static List<Step> line(Step... steps) {
         List<Step> line = new java.util.ArrayList<>();
         for (int k = 0; k < steps.length; k++) {
-            boolean leads = steps[k].what() == Step.What.TASK || steps[k].what() == Step.What.CALL;
+            boolean leads = steps[k].what() == Step.What.TASK || steps[k].what() == Step.What.CALL
+                    || steps[k].what() == Step.What.TIMER;
             line.add(leads && steps[k].next() == null ? steps[k].to(steps[k + 1].id()) : steps[k]);
         }
         return line;
+    }
+
+    /** A timer event's duration, a constant or an expression. */
+    static TimerTime duration(String text) {
+        return ((TimerTime.Accepted) TimerTime.read(TimerTime.Place.DURATION, text)).time();
+    }
+
+    /** A timer event's date, a constant or an expression. */
+    static TimerTime date(String text) {
+        return ((TimerTime.Accepted) TimerTime.read(TimerTime.Place.DATE, text)).time();
     }
 
     /** The version {@code number} of {@code workflow}, with {@code steps}, read back from its record. */

@@ -117,6 +117,21 @@ class RecordFormsTest {
     }
 
     @Test
+    void aTimeRecordIsInItsFormAsRunningAndAsEnded() throws Exception {
+        for (String due : List.of("2027-03-01T12:00:00Z", "2027-03-01T12:00:00.123456789Z",
+                java.time.Instant.parse("-0005-01-01T00:00:00Z").toString(),
+                java.time.LocalDateTime.MIN.toInstant(java.time.ZoneOffset.UTC).toString())) {
+            for (boolean running : new boolean[] {true, false}) {
+                Record record = TimeRecord.of(3, "3-17-1", Forms.JSON.createObjectNode().put("event", "Late")
+                        .put("due", due).put("start", 17), running);
+                assertEquals("rec.3.time.3-17-1.17", record.subject());
+                assertEquals(List.of(), WireContract.errors("TimeRecord", record.data()), due);
+                org.junit.jupiter.api.Assertions.assertTrue(Forms.moment(due), due);
+            }
+        }
+    }
+
+    @Test
     void theContractRefusesARecordOutOfItsForm() {
         byte[] instance = ("{\"kind\":\"instance\",\"id\":\"3-17\",\"workflow\":\"orders.approval\",\"state\":\"Active\","
                 + "\"revision\":1,\"data\":{\"amount\":1}}").getBytes(StandardCharsets.UTF_8);

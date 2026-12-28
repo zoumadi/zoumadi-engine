@@ -68,7 +68,7 @@ public final class Expression {
     public record Refused(String holds, String change) implements Read {
     }
 
-    /** Reads a condition: one whole <code>${...}</code>. */
+    /** Reads a condition, or a time that is no constant: one whole <code>${...}</code>. */
     public static Read condition(String text) {
         return read(text, false);
     }
@@ -86,7 +86,7 @@ public final class Expression {
         }
         if (root instanceof AstText) {
             if (constant) return new Accepted(new Node.Constant(Value.text((String) ((AstText) root).eval(null, null))));
-            return new Refused("no ${...}", "write the condition as one whole ${...}");
+            return new Refused("no ${...}", "write it as one whole ${...}");
         }
         if (!(root instanceof AstEval eval)) {
             return new Refused("text beside ${...}", "write one whole ${...}, with nothing before or after it");

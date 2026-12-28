@@ -5,6 +5,7 @@ package com.threeai.zoumadi.engine.part;
 
 import com.threeai.zoumadi.engine.workflow.WorkflowReader;
 
+import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -16,7 +17,8 @@ import java.util.Set;
  * What the part processor read for a decision: the latest record of
  * the instance and of the job, each null when none was found; the latest version of each workflow a start, a load or a
  * call names; a load's files as the workflow reader read them for {@link Decide#needs}; and what a decision asked for
- * beside: further instances, further versions, and the instances of a chain of calls with their latest jobs.
+ * beside: further instances, further versions, the instances of a chain of calls with their latest jobs, and the moment
+ * it is made at.
  *
  * @param latest     each workflow's latest version, keyed by the workflow; a workflow with no version is absent, and
  * one
@@ -26,10 +28,11 @@ import java.util.Set;
  * @param versions   the subjects of the further versions read, found or not; one found is kept by the engine
  * @param belowOf    the first instance of the chain of calls read, or null
  * @param below      the instances from it down the chain, in its order, each with its latest job
+ * @param moment     the moment the decision is made at, or null when it has not asked for it
  */
 record Found(Read instance, Read job, Map<String, Version> latest, List<WorkflowReader.Read> files,
              Set<String> latestRead, Map<String, Read> instances, Set<String> versions, String belowOf,
-             List<Below> below) {
+             List<Below> below, Instant moment) {
 
     static final Found NOTHING = new Found(null, null);
 
@@ -47,10 +50,13 @@ record Found(Read instance, Read job, Map<String, Version> latest, List<Workflow
     }
 
     Found(Read instance, Read job, Map<String, Version> latest, List<WorkflowReader.Read> files) {
-        this(instance, job, latest, files, latest.keySet(), Map.of(), Set.of(), null, List.of());
+        this(instance, job, latest, files, latest.keySet(), Map.of(), Set.of(), null, List.of(), null);
     }
 
-    /** What was read for the decision, with what it asked for since; a later read of the same record is kept. */
+    /**
+     * What was read for the decision, with what it asked for since: a later read of the same record is kept, and of two
+     * moments the first, so that a decision made again is made at the same moment.
+     */
     Found with(Found more) {
         Map<String, Version> latest = new HashMap<>(this.latest);
         latest.putAll(more.latest);
@@ -62,7 +68,8 @@ record Found(Read instance, Read job, Map<String, Version> latest, List<Workflow
         versions.addAll(more.versions);
         boolean chain = more.belowOf != null;
         return new Found(instance, job, latest, files, latestRead, instances, versions,
-                chain ? more.belowOf : belowOf, chain ? more.below : below);
+                chain ? more.belowOf : belowOf, chain ? more.below : below,
+                moment != null ? moment : more.moment);
     }
 
     /** One record as the broker gave it: the subject it is under and its data. */

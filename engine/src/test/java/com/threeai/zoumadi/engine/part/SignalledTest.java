@@ -78,6 +78,18 @@ class SignalledTest {
             counted.after(keeper("bound-passed", job("IN_PROCESSING", 1, 3)),
                     decided("bound-passed", "carried out"),
                     sample("zoumadi_job_bounds_passed_total", "job_type", TYPE, "bound", "work bound"));
+            // A time that comes is counted by its command's kind alone, with the job its path leads to.
+            Version pausing = Loaded.version("orders", 2, Step.timer("Check", Loaded.duration("PT1H")),
+                    Step.task("Ship", "ship", 2, Duration.ofSeconds(10)), Step.end("End"));
+            String waiting = "{\"kind\":\"instance\",\"id\":\"1-7-1\",\"workflow\":\"orders\",\"version\":2,\"step\":\"Check\","
+                    + "\"state\":\"ACTIVE\",\"revision\":20,\"data\":{},\"time\":{\"event\":\"Check\","
+                    + "\"due\":\"2027-03-01T12:00:00Z\",\"start\":20}}";
+            String passed = "cmd.1.time-passed.n2";
+            counted.after(new Command(passed, Decide.of(1, AT, passed,
+                    "{\"instance\":\"1-7-1\",\"start\":20}".getBytes(StandardCharsets.UTF_8), HEAD, LIMITS,
+                    new Found(new Found.Read(INSTANCE_SUBJECT, waiting.getBytes(StandardCharsets.UTF_8)), null),
+                    (workflow, version) -> pausing)), decided("time-passed", "carried out"),
+                    sample("zoumadi_jobs_issued_total", "job_type", "ship"));
             // A job issued Incident is counted by its code, and as no job issued; a gateway's incident by its code.
             for (String at : new String[] {"Ship", "Gate"}) {
                 Version expressions = Loaded.version("orders", 2,
@@ -91,6 +103,16 @@ class SignalledTest {
                         decided("done", "carried out"), report("done"), sample("zoumadi_incidents_total", "code",
                                 at.equals("Ship") ? "BUS_PARAMETER_NO_VALUE" : "BUS_CONDITION_NO_VALUE"));
             }
+            // A task whose deadline is not usable counts its incident by its code, and no job issued.
+            Version timed = Loaded.version("orders", 2, Step.task("Check", TYPE, 3, Duration.ofSeconds(10)).to("Ship"),
+                    Step.task("Ship", "ship", 2, Duration.ofSeconds(10))
+                            .until(List.of(new Step.Deadline("Late", Loaded.date("${missing}"), "End"))).to("End"),
+                    Step.end("End"));
+            String reaching = "cmd.1.done.worker-1." + TYPE;
+            counted.after(new Command(reaching, Decide.of(1, AT, reaching, report(1, "").getBytes(StandardCharsets.UTF_8),
+                    HEAD, LIMITS, found(job("IN_PROCESSING", 1, 3)), (workflow, version) -> timed)),
+                    decided("done", "carried out"), report("done"),
+                    sample("zoumadi_incidents_total", "code", "BUS_TIMER_NO_VALUE"));
             // A business error an event of its task catches counts as a report, with the job its path leads to; one
             // whose catch would take its instance over the instance limit is refused, and counts nothing of its job.
             Version catching = Loaded.version("orders", 2, Step.task("Check", TYPE, 3, Duration.ofSeconds(10)).to("End")
@@ -125,7 +147,7 @@ class SignalledTest {
             Found above = new Found(new Found.Read(INSTANCE_SUBJECT, called.getBytes(StandardCharsets.UTF_8)),
                     new Found.Read(JOB_SUBJECT, job("IN_PROCESSING", 1, 3).getBytes(StandardCharsets.UTF_8)), Map.of(),
                     List.of(), java.util.Set.of(), Map.of("1-6-1", new Found.Read("rec.1.inst.1-6-1.root",
-                            caller.getBytes(StandardCharsets.UTF_8))), java.util.Set.of(), null, List.of());
+                            caller.getBytes(StandardCharsets.UTF_8))), java.util.Set.of(), null, List.of(), null);
             byte[] large = report(1, ",\"errorCode\":\"E\",\"data\":{\"big\":{\"type\":\"String\",\"value\":\"0123456789\"}}")
                     .getBytes(StandardCharsets.UTF_8);
             Command overAtTheCall = new Command(error, Decide.of(1, AT, error, large, HEAD,

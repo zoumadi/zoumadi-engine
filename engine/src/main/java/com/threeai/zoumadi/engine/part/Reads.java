@@ -3,6 +3,7 @@
 
 package com.threeai.zoumadi.engine.part;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -15,7 +16,8 @@ import java.util.Set;
  * record under each identity, a read made only when the one before it found its record. A start, a load and a call
  * read the latest version of their workflows on part one; a decision that asks the steps of an
  * instance's version reads that version when the engine has not read it yet. A version read is kept, since none
- * changes, so the engine reads each once. The part processor reads from the broker, the tests from what they keep.
+ * changes, so the engine reads each once. The moment a decision is made at is the clock's when the decision asks for it.
+ * The part processor reads from the broker, the tests from what they keep.
  */
 final class Reads {
 
@@ -27,7 +29,7 @@ final class Reads {
     private Reads() {
     }
 
-    static Found found(int part, Needs needs, Versions versions, Last reader) throws InterruptedException {
+    static Found found(int part, Needs needs, Versions versions, Last reader, Clock clock) throws InterruptedException {
         Map<String, Version> latest = new HashMap<>();
         for (String workflow : needs.latest()) {
             Found.Read read = reader.last(1, "rec.1.ver." + workflow + ".*");
@@ -56,7 +58,7 @@ final class Reads {
         List<Found.Below> below = needs.below() == null ? List.of() : below(part, needs.below(), reader);
         if (needs.instance() == null) {
             return new Found(null, null, latest, needs.files(), Set.copyOf(needs.latest()), instances,
-                    asked, needs.below(), below);
+                    asked, needs.below(), below, needs.moment() ? clock.instant() : null);
         }
         Found.Read instance = reader.last(part, instance(part, needs.instance()));
         if (instance == null) return Found.NOTHING;
@@ -69,7 +71,7 @@ final class Reads {
             if (read != null) versions.of(read.subject(), read.data());
         }
         return new Found(instance, job == null ? null : reader.last(part, job), latest, needs.files(),
-                Set.copyOf(needs.latest()), instances, asked, needs.below(), below);
+                Set.copyOf(needs.latest()), instances, asked, needs.below(), below, null);
     }
 
     /**
